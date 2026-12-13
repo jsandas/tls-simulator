@@ -248,7 +248,7 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 			wantErr:     false,
 		},
 		{
-			name: "ECDHE P-256",
+			name: "ECDHE P256",
 			key: []byte{
 				0x03,       // named curve
 				0x00, 0x17, // P-256 curve ID
@@ -258,13 +258,13 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 				17, 18, 19, 20, 21, 22, 23, 24,
 				25, 26, 27, 28, 29, 30, 31, 32,
 			},
-			wantType:    "P-256",
+			wantType:    "P256",
 			wantSize:    32,
 			wantCurveID: CurveP256,
 			wantErr:     false,
 		},
 		{
-			name: "ECDHE P-384",
+			name: "ECDHE P384",
 			key: []byte{
 				0x03,       // named curve
 				0x00, 0x18, // P-384 curve ID
@@ -276,7 +276,7 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 				33, 34, 35, 36, 37, 38, 39, 40,
 				41, 42, 43, 44, 45, 46, 47, 48,
 			},
-			wantType:    "P-384",
+			wantType:    "P384",
 			wantSize:    48,
 			wantCurveID: CurveP384,
 			wantErr:     false,
@@ -291,7 +291,7 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 			), append([]byte{
 				0x01, 0x00, // dh_Ys length (256 bytes)
 			}, make([]byte, 256)...)...), // dh_Ys value
-			wantType:    "DH-2048",
+			wantType:    "DH2048",
 			wantSize:    256,
 			wantCurveID: DH2048,
 			wantErr:     false,
@@ -306,7 +306,7 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 			), append([]byte{
 				0x01, 0x80, // dh_Ys length (384 bytes)
 			}, make([]byte, 384)...)...), // dh_Ys value
-			wantType:    "DH-3072",
+			wantType:    "DH3072",
 			wantSize:    384,
 			wantCurveID: DH3072,
 			wantErr:     false,
