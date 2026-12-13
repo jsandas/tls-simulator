@@ -97,18 +97,46 @@ The module can identify and analyze:
 
 #### Key Exchange Analysis
 - **ECDHE Curves**: Identifies the elliptic curve used for ECDHE key exchange
-  - **X25519**: Curve25519 for high-performance implementations
-  - **P-256**: NIST P-256 curve (secp256r1)
-  - **P-384**: NIST P-384 curve (secp384r1)  
-  - **P-521**: NIST P-521 curve (secp521r1)
+  - **x25519**: Curve25519 for high-performance implementations
+  - **secp256r1**: NIST P-256 curve
+  - **secp384r1**: NIST P-384 curve
+  - **secp521r1**: NIST P-521 curve
+
+- **Post-Quantum and Hybrid Curves**: Identifies ML-KEM and hybrid key exchange groups
+  - **X25519MLKEM768**: X25519 with ML-KEM-768
+  - **SecP256r1MLKEM768**: P-256/secp256r1 with ML-KEM-768
+  - **SecP384r1MLKEM1024**: P-384/secp384r1 with ML-KEM-1024
+  - **MLKEM768**: ML-KEM-768
+  - **MLKEM1024**: ML-KEM-1024
 
 - **DH (Finite Field Diffie-Hellman)**: Identifies DH key exchange parameters
-  - **DH-1024**: 1024-bit keys (legacy, not in RFC 7919)
-  - **DH-2048**: 2048-bit keys (ffdhe2048, RFC 7919)
-  - **DH-3072**: 3072-bit keys (ffdhe3072, RFC 7919)
-  - **DH-4096**: 4096-bit keys (ffdhe4096, RFC 7919)
-  - **DH-6144**: 6144-bit keys (ffdhe6144, RFC 7919)
-  - **DH-8192**: 8192-bit keys (ffdhe8192, RFC 7919)
+  - **ffdhe1024**: 1024-bit keys (legacy, not in RFC 7919)
+  - **ffdhe2048**: 2048-bit keys (RFC 7919)
+  - **ffdhe3072**: 3072-bit keys (RFC 7919)
+  - **ffdhe4096**: 4096-bit keys (RFC 7919)
+  - **ffdhe6144**: 6144-bit keys (RFC 7919)
+  - **ffdhe8192**: 8192-bit keys (RFC 7919)
+
+### Breaking Change: IANA Curve Names
+
+The curve display names now match their IANA TLS named-group names. Code using
+`CurveIDToName` or depending on the previous display strings must update:
+
+| Curve ID | Previous name | IANA name |
+| --- | --- | --- |
+| `CurveP256` | `P-256` | `secp256r1` |
+| `CurveP384` | `P-384` | `secp384r1` |
+| `CurveP521` | `P-521` | `secp521r1` |
+| `X25519` | `X25519` | `x25519` |
+| `DH1024` | `DH-1024` | `ffdhe1024` |
+| `DH2048` | `DH-2048` | `ffdhe2048` |
+| `DH3072` | `DH-3072` | `ffdhe3072` |
+| `DH4096` | `DH-4096` | `ffdhe4096` |
+| `DH6144` | `DH-6144` | `ffdhe6144` |
+| `DH8192` | `DH-8192` | `ffdhe8192` |
+
+This is a breaking change for consumers that compare or serialize
+`CurveIDToName` values. The numeric `CurveID` constants are unchanged.
 
 ## API Reference
 
