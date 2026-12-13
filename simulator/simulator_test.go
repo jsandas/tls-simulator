@@ -406,6 +406,67 @@ func TestBuildClientHello(t *testing.T) {
 	})
 }
 
+func TestBuildKeyShares(t *testing.T) {
+	tests := []struct {
+		name  string
+		curve ftls.CurveID
+	}{
+		{name: "X25519", curve: ftls.X25519},
+		{name: "P256", curve: ftls.CurveP256},
+		{name: "P384", curve: ftls.CurveP384},
+		{name: "P521", curve: ftls.CurveP521},
+		{name: "X25519MLKEM768", curve: ftls.X25519MLKEM768},
+		{name: "SecP256r1MLKEM768", curve: ftls.SecP256r1MLKEM768},
+		{name: "SecP384r1MLKEM1024", curve: ftls.SecP384r1MLKEM1024},
+		{name: "MLKEM768", curve: ftls.MLKEM768},
+		{name: "MLKEM1024", curve: ftls.MLKEM1024},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keyShares, err := buildKeyShares([]ftls.CurveID{tt.curve})
+			if err != nil {
+				t.Fatalf("unexpected error for %s: %v", tt.name, err)
+			}
+			if len(keyShares) != 1 {
+				t.Fatalf("expected one key share, got %d", len(keyShares))
+			}
+			if keyShares[0].Group != tt.curve {
+				t.Fatalf("expected group %v, got %v", tt.curve, keyShares[0].Group)
+			}
+			if len(keyShares[0].Data) == 0 {
+				t.Fatal("expected non-empty key share data")
+			}
+		})
+	}
+
+	t.Run("unsupported and unknown curves use no key share", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{0xffff})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 || keyShares[0].Group != ftls.X25519 {
+			t.Fatalf("expected fallback X25519 key share, got %+v", keyShares)
+		}
+	})
+
+	t.Run("multiple curves preserve each key share", func(t *testing.T) {
+		curves := []ftls.CurveID{ftls.CurveP256, ftls.MLKEM1024}
+		keyShares, err := buildKeyShares(curves)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != len(curves) {
+			t.Fatalf("expected %d key shares, got %d", len(curves), len(keyShares))
+		}
+		for i, curve := range curves {
+			if keyShares[i].Group != curve {
+				t.Fatalf("key share %d: expected group %v, got %v", i, curve, keyShares[i].Group)
+			}
+		}
+	})
+}
+
 func TestCreateTLSRecord(t *testing.T) {
 	t.Run("valid message", func(t *testing.T) {
 		msg := []byte{0x01, 0x02, 0x03, 0x04}
@@ -437,6 +498,36 @@ func TestCreateTLSRecord(t *testing.T) {
 			t.Fatal("expected error for oversized message, got nil")
 		}
 	})
+}
+
+func TestTLSAlertName(t *testing.T) {
+	tests := []struct {
+		description uint8
+		name        string
+	}{
+		{10, "unexpected_message"},
+		{40, "handshake_failure"},
+		{42, "bad_certificate"},
+		{43, "unsupported_certificate"},
+		{45, "decrypt_error"},
+		{47, "illegal_parameter"},
+		{50, "decrypt_error"},
+		{70, "protocol_version"},
+		{71, "internal_error"},
+		{80, "internal_error"},
+		{86, "inappropriate_fallback"},
+		{109, "missing_extension"},
+		{110, "unsupported_extension"},
+		{112, "unrecognized_name"},
+		{116, "certificate_required"},
+		{255, "unknown"},
+	}
+
+	for _, tt := range tests {
+		if got := tlsAlertName(tt.description); got != tt.name {
+			t.Errorf("tlsAlertName(%d) = %q, want %q", tt.description, got, tt.name)
+		}
+	}
 }
 
 func TestParseServerResponse(t *testing.T) {
@@ -541,6 +632,18 @@ func TestGetHandshakeMessages(t *testing.T) {
 			t.Fatal("expected TLS alert error")
 		}
 		if got, want := err.Error(), "TLS alert: illegal_parameter (0x2f)"; got != want {
+			t.Fatalf("unexpected alert error: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("malformed TLS alert is reported", func(t *testing.T) {
+		data := []byte{0x15, 0x03, 0x03, 0x00, 0x01, 0x02}
+
+		_, _, err := getHandshakeMessages(data)
+		if err == nil {
+			t.Fatal("expected malformed TLS alert error")
+		}
+		if got, want := err.Error(), "TLS alert with malformed payload"; got != want {
 			t.Fatalf("unexpected alert error: got %q, want %q", got, want)
 		}
 	})
