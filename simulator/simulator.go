@@ -426,7 +426,7 @@ func tlsAlertName(description uint8) string {
 	case 70:
 		return "protocol_version"
 	case 71:
-		return "internal_error"
+		return "insufficient_security"
 	case 80:
 		return "internal_error"
 	case 86:
