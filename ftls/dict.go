@@ -165,38 +165,51 @@ var CipherToName = map[uint16]string{
 }
 
 var DefaultCurves = []CurveID{
+	MLKEM1024,
+	MLKEM768,
 	X25519MLKEM768,
+	SecP256r1MLKEM768,
+	SecP384r1MLKEM1024,
 	X25519,
 	CurveP521,
 	CurveP384,
-	CurveP256}
+	CurveP256,
+}
 
 const (
-	curveX25519         = "X25519"
-	curveP256           = "P-256"
-	curveP384           = "P-384"
-	curveP521           = "P-521"
-	curveDH1024         = "DH-1024"
-	curveDH2048         = "DH-2048"
-	curveDH3072         = "DH-3072"
-	curveDH4096         = "DH-4096"
-	curveDH6144         = "DH-6144"
-	curveDH8192         = "DH-8192"
-	curveX25519MLKEM768 = "X25519-ML-KEM-768"
+	curveX25519             = "X25519"
+	curveP256               = "P256"
+	curveP384               = "P384"
+	curveP521               = "P521"
+	curveDH1024             = "DH1024"
+	curveDH2048             = "DH2048"
+	curveDH3072             = "DH3072"
+	curveDH4096             = "DH4096"
+	curveDH6144             = "DH6144"
+	curveDH8192             = "DH8192"
+	curveX25519MLKEM768     = "X25519MLKEM768"
+	curveSecP256r1MLKEM768  = "SecP256r1MLKEMM768"
+	curveSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
+	curveMLKEM768           = "MLKEM768"
+	curveMLKEM1024          = "MLKEM1024"
 )
 
 var CurveIDToName = map[CurveID]string{
-	X25519:         curveX25519,
-	CurveP256:      curveP256,
-	CurveP384:      curveP384,
-	CurveP521:      curveP521,
-	DH1024:         curveDH1024,
-	DH2048:         curveDH2048,
-	DH3072:         curveDH3072,
-	DH4096:         curveDH4096,
-	DH6144:         curveDH6144,
-	DH8192:         curveDH8192,
-	X25519MLKEM768: curveX25519MLKEM768,
+	X25519:             curveX25519,
+	CurveP256:          curveP256,
+	CurveP384:          curveP384,
+	CurveP521:          curveP521,
+	DH1024:             curveDH1024,
+	DH2048:             curveDH2048,
+	DH3072:             curveDH3072,
+	DH4096:             curveDH4096,
+	DH6144:             curveDH6144,
+	DH8192:             curveDH8192,
+	X25519MLKEM768:     curveX25519MLKEM768,
+	SecP256r1MLKEM768:  curveSecP256r1MLKEM768,
+	SecP384r1MLKEM1024: curveSecP384r1MLKEM1024,
+	MLKEM768:           curveMLKEM768,
+	MLKEM1024:          curveMLKEM1024,
 }
 
 var ProtocolToName = map[int]string{

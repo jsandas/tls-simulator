@@ -83,9 +83,10 @@ const (
 	DH4096             CurveID = 258 // 4096-bit ffdhe4096, RFC 7919
 	DH6144             CurveID = 259 // 6144-bit ffdhe6144, RFC 7919
 	DH8192             CurveID = 260 // 8192-bit ffdhe8192, RFC 7919
-	X25519MLKEM768     CurveID = 4588
 	SecP256r1MLKEM768  CurveID = 4587
+	X25519MLKEM768     CurveID = 4588
 	SecP384r1MLKEM1024 CurveID = 4589
+	MLKEM768           CurveID = 513
 	MLKEM1024          CurveID = 514
 )
 

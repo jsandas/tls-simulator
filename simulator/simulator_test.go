@@ -363,6 +363,23 @@ func TestBuildClientHello(t *testing.T) {
 		}
 	})
 
+	t.Run("SecP384r1MLKEM1024 uses matching hybrid key share", func(t *testing.T) {
+		ch, err := buildClientHello(tls.VersionTLS13, nil, []ftls.CurveID{ftls.SecP384r1MLKEM1024}, "pqc.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+
+		if len(ch.KeyShares) != 1 {
+			t.Fatalf("expected exactly one key share, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.SecP384r1MLKEM1024 {
+			t.Fatalf("expected key share group %v, got %v", ftls.SecP384r1MLKEM1024, ch.KeyShares[0].Group)
+		}
+		if got, want := len(ch.KeyShares[0].Data), 97+mlkem.EncapsulationKeySize1024; got != want {
+			t.Fatalf("unexpected key share length: got %d, want %d", got, want)
+		}
+	})
+
 	t.Run("ClientHello includes ML-DSA signature schemes", func(t *testing.T) {
 		ch, err := buildClientHello(tls.VersionTLS13, nil, nil, "sig.test")
 		if err != nil {
@@ -516,6 +533,18 @@ func TestParseServerResponse(t *testing.T) {
 }
 
 func TestGetHandshakeMessages(t *testing.T) {
+	t.Run("TLS alert is reported", func(t *testing.T) {
+		data := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+
+		_, _, err := getHandshakeMessages(data)
+		if err == nil {
+			t.Fatal("expected TLS alert error")
+		}
+		if got, want := err.Error(), "TLS alert: illegal_parameter (0x2f)"; got != want {
+			t.Fatalf("unexpected alert error: got %q, want %q", got, want)
+		}
+	})
+
 	t.Run("no handshake messages found", func(t *testing.T) {
 		// Non-handshake record type (0x15 = Alert)
 		data := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00}

@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -50,16 +51,6 @@ var (
 	}
 )
 
-func hasCurve(curves []ftls.CurveID, curve ftls.CurveID) bool {
-	for _, c := range curves {
-		if c == curve {
-			return true
-		}
-	}
-
-	return false
-}
-
 func deterministicX25519MLKEM768KeyShare() (ftls.KeyShare, error) {
 	x25519PrivateKey, err := ecdh.X25519().NewPrivateKey(deterministicX25519PrivateKey)
 	if err != nil {
@@ -80,20 +71,114 @@ func deterministicX25519MLKEM768KeyShare() (ftls.KeyShare, error) {
 	}, nil
 }
 
+func deterministicECDHKeyShare(curve ftls.CurveID) (ftls.KeyShare, error) {
+	var (
+		ecdhCurve ecdh.Curve
+		seed      []byte
+	)
+
+	switch curve {
+	case ftls.X25519:
+		ecdhCurve = ecdh.X25519()
+		seed = deterministicX25519PrivateKey
+	case ftls.CurveP256:
+		ecdhCurve = ecdh.P256()
+		seed = deterministicMLKEMSeed[:32]
+	case ftls.CurveP384:
+		ecdhCurve = ecdh.P384()
+		seed = deterministicMLKEMSeed[:48]
+	case ftls.CurveP521:
+		ecdhCurve = ecdh.P521()
+		seed = append(append([]byte{}, deterministicMLKEMSeed...), make([]byte, 2)...)
+	default:
+		return ftls.KeyShare{}, fmt.Errorf("unsupported key share curve: %v", curve)
+	}
+
+	privateKey, err := ecdhCurve.NewPrivateKey(seed)
+	if err != nil {
+		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic %v private key: %w", curve, err)
+	}
+
+	return ftls.KeyShare{Group: curve, Data: privateKey.PublicKey().Bytes()}, nil
+}
+
+func hybridPKeyShare(group ftls.CurveID, curve ftls.CurveID, mlkemKey []byte) (ftls.KeyShare, error) {
+	ecdhShare, err := deterministicECDHKeyShare(curve)
+	if err != nil {
+		return ftls.KeyShare{}, err
+	}
+
+	data := append([]byte{}, ecdhShare.Data...)
+	data = append(data, mlkemKey...)
+	return ftls.KeyShare{Group: group, Data: data}, nil
+}
+
 func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
-	if hasCurve(curves, ftls.X25519MLKEM768) && !hasCurve(curves, ftls.X25519) {
-		mlkemKeyShare, err := deterministicX25519MLKEM768KeyShare()
+	var keyShares []ftls.KeyShare
+
+	for _, curve := range curves {
+		var (
+			keyShare ftls.KeyShare
+			err      error
+		)
+
+		switch curve {
+		case ftls.X25519:
+			keyShare, err = deterministicECDHKeyShare(ftls.X25519)
+		case ftls.CurveP256:
+			keyShare, err = deterministicECDHKeyShare(ftls.CurveP256)
+		case ftls.CurveP384:
+			keyShare, err = deterministicECDHKeyShare(ftls.CurveP384)
+		case ftls.CurveP521:
+			keyShare, err = deterministicECDHKeyShare(ftls.CurveP521)
+		case ftls.X25519MLKEM768:
+			keyShare, err = deterministicX25519MLKEM768KeyShare()
+		case ftls.SecP256r1MLKEM768:
+			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
+			if mlkemErr != nil {
+				err = mlkemErr
+			} else {
+				keyShare, err = hybridPKeyShare(curve, ftls.CurveP256, decapsulationKey.EncapsulationKey().Bytes())
+			}
+		case ftls.SecP384r1MLKEM1024:
+			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey1024(deterministicMLKEMSeed)
+			if mlkemErr != nil {
+				err = mlkemErr
+			} else {
+				keyShare, err = hybridPKeyShare(curve, ftls.CurveP384, decapsulationKey.EncapsulationKey().Bytes())
+			}
+		case ftls.MLKEM1024:
+			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey1024(deterministicMLKEMSeed)
+			if mlkemErr != nil {
+				err = mlkemErr
+			} else {
+				keyShare = ftls.KeyShare{Group: curve, Data: decapsulationKey.EncapsulationKey().Bytes()}
+			}
+		case ftls.MLKEM768:
+			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
+			if mlkemErr != nil {
+				err = mlkemErr
+			} else {
+				keyShare = ftls.KeyShare{Group: curve, Data: decapsulationKey.EncapsulationKey().Bytes()}
+			}
+		default:
+			continue
+		}
+
 		if err != nil {
 			return nil, err
 		}
-
-		return []ftls.KeyShare{mlkemKeyShare}, nil
+		keyShares = append(keyShares, keyShare)
 	}
 
-	return []ftls.KeyShare{{
-		Group: ftls.X25519,
-		Data:  deterministicX25519KeyShareData,
-	}}, nil
+	if len(keyShares) == 0 {
+		return []ftls.KeyShare{{
+			Group: ftls.X25519,
+			Data:  deterministicX25519KeyShareData,
+		}}, nil
+	}
+
+	return keyShares, nil
 }
 
 // buildClientHello creates a ClientHelloMsg with the specified parameters.
@@ -301,6 +386,10 @@ func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
 				return resp, nil
 			}
 
+			if len(resp) > 0 && err == io.EOF {
+				return resp, nil
+			}
+
 			if isTimeoutError(err) {
 				return nil, fmt.Errorf("read timeout: %v", err)
 			}
@@ -315,8 +404,44 @@ func isTimeoutError(err error) bool {
 	if err, ok := err.(net.Error); ok {
 		return err.Timeout()
 	}
-
 	return false
+}
+
+func tlsAlertName(description uint8) string {
+	switch description {
+	case 10:
+		return "unexpected_message"
+	case 40:
+		return "handshake_failure"
+	case 42:
+		return "bad_certificate"
+	case 43:
+		return "unsupported_certificate"
+	case 45:
+		return "decrypt_error"
+	case 47:
+		return "illegal_parameter"
+	case 50:
+		return "decrypt_error"
+	case 70:
+		return "protocol_version"
+	case 71:
+		return "internal_error"
+	case 80:
+		return "internal_error"
+	case 86:
+		return "inappropriate_fallback"
+	case 109:
+		return "missing_extension"
+	case 110:
+		return "unsupported_extension"
+	case 112:
+		return "unrecognized_name"
+	case 116:
+		return "certificate_required"
+	default:
+		return "unknown"
+	}
 }
 
 func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, err error) {
@@ -331,6 +456,14 @@ func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, e
 		}
 
 		recordPayload := data[i+5 : i+5+length]
+
+		if contentType == 0x15 { // Alert
+			if len(recordPayload) == 2 {
+				return nil, nil, fmt.Errorf("TLS alert: %s (0x%02x)",
+					tlsAlertName(recordPayload[1]), recordPayload[1])
+			}
+			return nil, nil, fmt.Errorf("TLS alert with malformed payload")
+		}
 
 		if contentType == 0x16 { // Handshake
 			// Parse handshake messages within this record
