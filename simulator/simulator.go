@@ -418,11 +418,13 @@ func tlsAlertName(description uint8) string {
 	case 43:
 		return "unsupported_certificate"
 	case 45:
-		return "decrypt_error"
+		return "certificate_expired"
 	case 47:
 		return "illegal_parameter"
 	case 50:
 		return "decode_error"
+	case 51:
+		return "decrypt_error"
 	case 70:
 		return "protocol_version"
 	case 71:
