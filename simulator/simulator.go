@@ -407,6 +407,8 @@ func isTimeoutError(err error) bool {
 	return false
 }
 
+// tlsAlertName returns the string representation of a TLS alert description code.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-6
 func tlsAlertName(description uint8) string {
 	switch description {
 	case 0:

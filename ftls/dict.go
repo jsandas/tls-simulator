@@ -1,5 +1,7 @@
 package ftls
 
+// CipherToName maps TLS cipher suite constants to their string representations.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-4
 var CipherToName = map[uint16]string{
 	TLS_AES_256_GCM_SHA384:                            "TLS_AES_256_GCM_SHA384",
 	TLS_AES_128_GCM_SHA256:                            "TLS_AES_128_GCM_SHA256",
@@ -176,19 +178,21 @@ var DefaultCurves = []CurveID{
 	CurveP256,
 }
 
+// Curve names used in the TLS protocol and MLKEM extensions.
+// https://www.iana.org/assignments/tls-parameters
 const (
-	curveX25519             = "X25519"
-	curveP256               = "P256"
-	curveP384               = "P384"
-	curveP521               = "P521"
-	curveDH1024             = "DH1024"
-	curveDH2048             = "DH2048"
-	curveDH3072             = "DH3072"
-	curveDH4096             = "DH4096"
-	curveDH6144             = "DH6144"
-	curveDH8192             = "DH8192"
+	curveX25519             = "x25519"
+	curveP256               = "secp256r1"
+	curveP384               = "secp384r1"
+	curveP521               = "secp521r1"
+	curveDH1024             = "ffdhe1024"
+	curveDH2048             = "ffdhe2048"
+	curveDH3072             = "ffdhe3072"
+	curveDH4096             = "ffdhe4096"
+	curveDH6144             = "ffdhe6144"
+	curveDH8192             = "ffdhe8192"
 	curveX25519MLKEM768     = "X25519MLKEM768"
-	curveSecP256r1MLKEM768  = "SecP256r1MLKEMM768"
+	curveSecP256r1MLKEM768  = "SecP256r1MLKEM768"
 	curveSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
 	curveMLKEM768           = "MLKEM768"
 	curveMLKEM1024          = "MLKEM1024"
