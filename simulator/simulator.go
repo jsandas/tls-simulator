@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
 	"time"
 
@@ -28,11 +27,6 @@ type TLSHandshakeResult struct {
 }
 
 var (
-	deterministicX25519KeyShareData = []byte{
-		0xed, 0x7, 0xea, 0x17, 0xf2, 0x33, 0x83, 0x69, 0x5, 0x94, 0x89,
-		0xc7, 0x9f, 0x57, 0x19, 0xcd, 0x6b, 0xcb, 0xe7, 0x22, 0x3d, 0xb1, 0x1b,
-		0x8b, 0xe1, 0x52, 0x1d, 0xc2, 0x49, 0x48, 0xe4, 0x3d,
-	}
 	deterministicX25519PrivateKey = []byte{
 		0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
 		0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
@@ -50,6 +44,22 @@ var (
 		0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
 	}
 )
+
+var tlsAlertNames = map[uint8]string{
+	0: "close_notify", 10: "unexpected_message", 20: "bad_record_mac",
+	21: "decryption_failed", 22: "record_overflow", 30: "decompression_failure",
+	40: "handshake_failure", 41: "no_certificate", 42: "bad_certificate",
+	43: "unsupported_certificate", 44: "certificate_revoked", 45: "certificate_expired",
+	46: "certificate_unknown", 47: "illegal_parameter", 48: "unknown_ca",
+	49: "access_denied", 50: "decode_error", 51: "decrypt_error",
+	60: "export_restriction", 70: "protocol_version", 71: "insufficient_security",
+	80: "internal_error", 86: "inappropriate_fallback", 90: "user_canceled",
+	100: "no_renegotiation", 109: "missing_extension", 110: "unsupported_extension",
+	111: "certificate_unobtainable", 112: "unrecognized_name",
+	113: "bad_certificate_status_response", 114: "bad_certificate_hash_value",
+	115: "unknown_psk_identity", 116: "certificate_required",
+	120: "no_application_protocol", 121: "ech_required",
+}
 
 func deterministicX25519MLKEM768KeyShare() (ftls.KeyShare, error) {
 	x25519PrivateKey, err := ecdh.X25519().NewPrivateKey(deterministicX25519PrivateKey)
@@ -102,7 +112,7 @@ func deterministicECDHKeyShare(curve ftls.CurveID) (ftls.KeyShare, error) {
 	return ftls.KeyShare{Group: curve, Data: privateKey.PublicKey().Bytes()}, nil
 }
 
-func hybridPKeyShare(group ftls.CurveID, curve ftls.CurveID, mlkemKey []byte) (ftls.KeyShare, error) {
+func hybridKeyShare(group ftls.CurveID, curve ftls.CurveID, mlkemKey []byte) (ftls.KeyShare, error) {
 	ecdhShare, err := deterministicECDHKeyShare(curve)
 	if err != nil {
 		return ftls.KeyShare{}, err
@@ -111,6 +121,22 @@ func hybridPKeyShare(group ftls.CurveID, curve ftls.CurveID, mlkemKey []byte) (f
 	data := append([]byte{}, ecdhShare.Data...)
 	data = append(data, mlkemKey...)
 	return ftls.KeyShare{Group: group, Data: data}, nil
+}
+
+func deterministicMLKEM768KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
+	decapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
+	if err != nil {
+		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic ML-KEM-768 decapsulation key: %w", err)
+	}
+	return ftls.KeyShare{Group: group, Data: decapsulationKey.EncapsulationKey().Bytes()}, nil
+}
+
+func deterministicMLKEM1024KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
+	decapsulationKey, err := mlkem.NewDecapsulationKey1024(deterministicMLKEMSeed)
+	if err != nil {
+		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic ML-KEM-1024 decapsulation key: %w", err)
+	}
+	return ftls.KeyShare{Group: group, Data: decapsulationKey.EncapsulationKey().Bytes()}, nil
 }
 
 func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
@@ -134,33 +160,23 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 		case ftls.X25519MLKEM768:
 			keyShare, err = deterministicX25519MLKEM768KeyShare()
 		case ftls.SecP256r1MLKEM768:
-			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
+			mlkemShare, mlkemErr := deterministicMLKEM768KeyShare(curve)
 			if mlkemErr != nil {
 				err = mlkemErr
 			} else {
-				keyShare, err = hybridPKeyShare(curve, ftls.CurveP256, decapsulationKey.EncapsulationKey().Bytes())
+				keyShare, err = hybridKeyShare(curve, ftls.CurveP256, mlkemShare.Data)
 			}
 		case ftls.SecP384r1MLKEM1024:
-			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey1024(deterministicMLKEMSeed)
+			mlkemShare, mlkemErr := deterministicMLKEM1024KeyShare(curve)
 			if mlkemErr != nil {
 				err = mlkemErr
 			} else {
-				keyShare, err = hybridPKeyShare(curve, ftls.CurveP384, decapsulationKey.EncapsulationKey().Bytes())
+				keyShare, err = hybridKeyShare(curve, ftls.CurveP384, mlkemShare.Data)
 			}
 		case ftls.MLKEM1024:
-			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey1024(deterministicMLKEMSeed)
-			if mlkemErr != nil {
-				err = mlkemErr
-			} else {
-				keyShare = ftls.KeyShare{Group: curve, Data: decapsulationKey.EncapsulationKey().Bytes()}
-			}
+			keyShare, err = deterministicMLKEM1024KeyShare(curve)
 		case ftls.MLKEM768:
-			decapsulationKey, mlkemErr := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
-			if mlkemErr != nil {
-				err = mlkemErr
-			} else {
-				keyShare = ftls.KeyShare{Group: curve, Data: decapsulationKey.EncapsulationKey().Bytes()}
-			}
+			keyShare, err = deterministicMLKEM768KeyShare(curve)
 		default:
 			continue
 		}
@@ -392,17 +408,9 @@ func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
 		}
 
 		if err != nil {
-			// If we got some data before the error, and it's a timeout,
-			// we consider this a success - the server might have just closed
-			// the connection after sending the response
-			if len(resp) > 0 && isTimeoutError(err) {
+			if len(resp) > 0 {
 				return resp, nil
 			}
-
-			if len(resp) > 0 && err == io.EOF {
-				return resp, nil
-			}
-
 			if isTimeoutError(err) {
 				return nil, fmt.Errorf("read timeout: %v", err)
 			}
@@ -423,80 +431,10 @@ func isTimeoutError(err error) bool {
 // tlsAlertName returns the string representation of a TLS alert description code.
 // https://www.iana.org/assignments/tls-parameters#tls-parameters-6
 func tlsAlertName(description uint8) string {
-	switch description {
-	case 0:
-		return "close_notify"
-	case 10:
-		return "unexpected_message"
-	case 20:
-		return "bad_record_mac"
-	case 21:
-		return "decryption_failed"
-	case 22:
-		return "record_overflow"
-	case 30:
-		return "decompression_failure"
-	case 40:
-		return "handshake_failure"
-	case 41:
-		return "no_certificate"
-	case 42:
-		return "bad_certificate"
-	case 43:
-		return "unsupported_certificate"
-	case 44:
-		return "certificate_revoked"
-	case 45:
-		return "certificate_expired"
-	case 46:
-		return "certificate_unknown"
-	case 47:
-		return "illegal_parameter"
-	case 48:
-		return "unknown_ca"
-	case 49:
-		return "access_denied"
-	case 50:
-		return "decode_error"
-	case 51:
-		return "decrypt_error"
-	case 60:
-		return "export_restriction"
-	case 70:
-		return "protocol_version"
-	case 71:
-		return "insufficient_security"
-	case 80:
-		return "internal_error"
-	case 86:
-		return "inappropriate_fallback"
-	case 90:
-		return "user_canceled"
-	case 100:
-		return "no_renegotiation"
-	case 109:
-		return "missing_extension"
-	case 110:
-		return "unsupported_extension"
-	case 111:
-		return "certificate_unobtainable"
-	case 112:
-		return "unrecognized_name"
-	case 113:
-		return "bad_certificate_status_response"
-	case 114:
-		return "bad_certificate_hash_value"
-	case 115:
-		return "unknown_psk_identity"
-	case 116:
-		return "certificate_required"
-	case 120:
-		return "no_application_protocol"
-	case 121:
-		return "ech_required"
-	default:
-		return "unknown"
+	if name, ok := tlsAlertNames[description]; ok {
+		return name
 	}
+	return "unknown"
 }
 
 func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, err error) {

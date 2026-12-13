@@ -22,6 +22,42 @@ func (e *netErrorMock) Error() string   { return "mock net error" }
 func (e *netErrorMock) Timeout() bool   { return e.timeout }
 func (e *netErrorMock) Temporary() bool { return false }
 
+func TestSendClientHelloReturnsPartialResponse(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer l.Close()
+
+	alertRecord := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+	serverDone := make(chan struct{})
+
+	go func() {
+		defer close(serverDone)
+		conn, acceptErr := l.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write(alertRecord)
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			_ = tcpConn.SetLinger(0)
+		}
+	}()
+
+	resp, err := sendClientHello(l.Addr().String(), []byte{0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00})
+	if err != nil {
+		t.Fatalf("expected partial response to be returned: %v", err)
+	}
+	if string(resp) != string(alertRecord) {
+		t.Fatalf("unexpected partial response: got %x, want %x", resp, alertRecord)
+	}
+	<-serverDone
+}
+
 func TestPerformTLSHandshake(t *testing.T) {
 	t.Run("invalid server address format", func(t *testing.T) {
 		_, err := PerformTLSHandshake(tls.VersionTLS12, nil, nil, "invalid-address-no-port")
@@ -440,6 +476,20 @@ func TestBuildKeyShares(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("X25519 share matches deterministic private key", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.X25519})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		privateKey, err := ecdh.X25519().NewPrivateKey(deterministicX25519PrivateKey)
+		if err != nil {
+			t.Fatalf("failed to derive deterministic private key: %v", err)
+		}
+		if got, want := keyShares[0].Data, privateKey.PublicKey().Bytes(); string(got) != string(want) {
+			t.Fatalf("X25519 share is inconsistent with deterministic private key")
+		}
+	})
 
 	t.Run("unsupported and unknown curves use no key share", func(t *testing.T) {
 		keyShares, err := buildKeyShares([]ftls.CurveID{0xffff})
