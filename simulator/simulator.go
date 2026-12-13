@@ -183,10 +183,7 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 	}
 
 	if len(keyShares) == 0 {
-		return []ftls.KeyShare{{
-			Group: ftls.X25519,
-			Data:  deterministicX25519KeyShareData,
-		}}, nil
+		return nil, nil
 	}
 
 	return keyShares, nil

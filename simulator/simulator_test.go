@@ -2,6 +2,7 @@ package simulator
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/mlkem"
 	"crypto/tls"
 	"errors"
@@ -445,8 +446,8 @@ func TestBuildKeyShares(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(keyShares) != 1 || keyShares[0].Group != ftls.X25519 {
-			t.Fatalf("expected fallback X25519 key share, got %+v", keyShares)
+		if len(keyShares) != 0 {
+			t.Fatalf("expected no key shares for unsupported curves, got %+v", keyShares)
 		}
 	})
 
@@ -463,6 +464,125 @@ func TestBuildKeyShares(t *testing.T) {
 			if keyShares[i].Group != curve {
 				t.Fatalf("key share %d: expected group %v, got %v", i, curve, keyShares[i].Group)
 			}
+		}
+	})
+
+	t.Run("duplicate groups are deduplicated", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{
+			ftls.CurveP256,
+			ftls.CurveP256,
+			ftls.MLKEM1024,
+			ftls.MLKEM1024,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 2 {
+			t.Fatalf("expected 2 deduplicated key shares, got %d", len(keyShares))
+		}
+		if keyShares[0].Group != ftls.CurveP256 || keyShares[1].Group != ftls.MLKEM1024 {
+			t.Fatalf("unexpected deduplicated key share order: %+v", keyShares)
+		}
+	})
+
+	t.Run("SecP256r1MLKEM768 component order and lengths", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.SecP256r1MLKEM768})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+
+		data := keyShares[0].Data
+		if got, want := len(data), 65+mlkem.EncapsulationKeySize768; got != want {
+			t.Fatalf("unexpected hybrid key share length: got %d, want %d", got, want)
+		}
+		if data[0] != 0x04 {
+			t.Fatalf("expected uncompressed P-256 point prefix 0x04, got 0x%02x", data[0])
+		}
+		if _, err := ecdh.P256().NewPublicKey(data[:65]); err != nil {
+			t.Fatalf("invalid P-256 hybrid component: %v", err)
+		}
+		if _, err := mlkem.NewEncapsulationKey768(data[65:]); err != nil {
+			t.Fatalf("invalid ML-KEM-768 hybrid component: %v", err)
+		}
+	})
+
+	t.Run("SecP384r1MLKEM1024 component order and lengths", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.SecP384r1MLKEM1024})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+
+		data := keyShares[0].Data
+		if got, want := len(data), 97+mlkem.EncapsulationKeySize1024; got != want {
+			t.Fatalf("unexpected hybrid key share length: got %d, want %d", got, want)
+		}
+		if data[0] != 0x04 {
+			t.Fatalf("expected uncompressed P-384 point prefix 0x04, got 0x%02x", data[0])
+		}
+		if _, err := ecdh.P384().NewPublicKey(data[:97]); err != nil {
+			t.Fatalf("invalid P-384 hybrid component: %v", err)
+		}
+		if _, err := mlkem.NewEncapsulationKey1024(data[97:]); err != nil {
+			t.Fatalf("invalid ML-KEM-1024 hybrid component: %v", err)
+		}
+	})
+
+	t.Run("X25519MLKEM768 component order and lengths", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.X25519MLKEM768})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+
+		data := keyShares[0].Data
+		if got, want := len(data), mlkem.EncapsulationKeySize768+32; got != want {
+			t.Fatalf("unexpected hybrid key share length: got %d, want %d", got, want)
+		}
+		if _, err := mlkem.NewEncapsulationKey768(data[:mlkem.EncapsulationKeySize768]); err != nil {
+			t.Fatalf("invalid ML-KEM-768 hybrid component: %v", err)
+		}
+		if _, err := ecdh.X25519().NewPublicKey(data[mlkem.EncapsulationKeySize768:]); err != nil {
+			t.Fatalf("invalid X25519 hybrid component: %v", err)
+		}
+	})
+
+	t.Run("MLKEM768 share length and component", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.MLKEM768})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+		if got, want := len(keyShares[0].Data), mlkem.EncapsulationKeySize768; got != want {
+			t.Fatalf("unexpected ML-KEM-768 key share length: got %d, want %d", got, want)
+		}
+		if _, err := mlkem.NewEncapsulationKey768(keyShares[0].Data); err != nil {
+			t.Fatalf("invalid ML-KEM-768 encapsulation key: %v", err)
+		}
+	})
+
+	t.Run("MLKEM1024 share length and component", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.MLKEM1024})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+		if got, want := len(keyShares[0].Data), mlkem.EncapsulationKeySize1024; got != want {
+			t.Fatalf("unexpected ML-KEM-1024 key share length: got %d, want %d", got, want)
+		}
+		if _, err := mlkem.NewEncapsulationKey1024(keyShares[0].Data); err != nil {
+			t.Fatalf("invalid ML-KEM-1024 encapsulation key: %v", err)
 		}
 	})
 }

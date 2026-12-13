@@ -304,6 +304,32 @@ func TestNginx1300_TLS13_PQCOnly_MLKEM(t *testing.T) {
 	}
 }
 
+// TestNginx1300_TLS13_PQCOnly_SecP384r1MLKEM1024 tests TLS 1.3 negotiation for the P-384 ML-KEM-1024 hybrid.
+func TestNginx1300_TLS13_PQCOnly_SecP384r1MLKEM1024(t *testing.T) {
+	var ciphers []uint16
+	curves := []ftls.CurveID{
+		ftls.SecP384r1MLKEM1024,
+	}
+
+	result, err := simulator.PerformTLSHandshake(
+		tls.VersionTLS13,
+		ciphers,
+		curves,
+		Nginx1300_PQC_Addr,
+	)
+	if err != nil {
+		t.Fatalf("TLS 1.3 SecP384r1MLKEM1024-only handshake failed: %v", err)
+	}
+
+	if err := ValidateTLSResult(result, tls.VersionTLS13); err != nil {
+		t.Fatalf("Invalid TLS result: %v", err)
+	}
+
+	if result.CurveID != ftls.SecP384r1MLKEM1024 {
+		t.Fatalf("expected negotiated curve %s, got %s", GetCurveName(ftls.SecP384r1MLKEM1024), GetCurveName(result.CurveID))
+	}
+}
+
 // TestNginx1300_TLS13_PQCFallback_X25519 tests fallback negotiation when PQC and classical groups are both offered.
 func TestNginx1300_TLS13_PQCFallback_X25519(t *testing.T) {
 	var ciphers []uint16
