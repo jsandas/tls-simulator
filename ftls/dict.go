@@ -169,6 +169,13 @@ var CipherToName = map[uint16]string{
 // DefaultCurves lists the default set of supported curves for the TLS simulator.
 // Orders by IANA recommendations. https://www.iana.org/assignments/tls-parameters#tls-parameters-8
 var DefaultCurves = []CurveID{
+	X25519,
+	CurveP521,
+	CurveP384,
+	CurveP256,
+}
+
+var DefaultCurvesTLS13 = []CurveID{
 	X25519MLKEM768,
 	SecP256r1MLKEM768,
 	SecP384r1MLKEM1024,

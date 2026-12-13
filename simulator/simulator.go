@@ -168,6 +168,17 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 		if err != nil {
 			return nil, err
 		}
+
+		duplicate := false
+		for _, ks := range keyShares {
+			if ks.Group == keyShare.Group {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
 		keyShares = append(keyShares, keyShare)
 	}
 
@@ -217,7 +228,12 @@ func buildClientHello(protocolVer uint16, ciphers []uint16,
 	}
 
 	if len(curves) == 0 {
-		clientMsg.SupportedCurves = ftls.DefaultCurves
+		switch protocolVer {
+		case tls.VersionTLS13:
+			clientMsg.SupportedCurves = ftls.DefaultCurvesTLS13
+		default:
+			clientMsg.SupportedCurves = ftls.DefaultCurves
+		}
 	}
 
 	keyShares, err := buildKeyShares(clientMsg.SupportedCurves)
