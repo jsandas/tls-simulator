@@ -422,7 +422,7 @@ func tlsAlertName(description uint8) string {
 	case 47:
 		return "illegal_parameter"
 	case 50:
-		return "decrypt_error"
+		return "decode_error"
 	case 70:
 		return "protocol_version"
 	case 71:
