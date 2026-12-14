@@ -186,7 +186,7 @@ var TLSAlertToName = map[uint8]string{
 }
 
 // DefaultCurves lists the default set of supported curves for the TLS simulator.
-// Orders by IANA recommendations. https://www.iana.org/assignments/tls-parameters#tls-parameters-8
+// Based on recommendations for IANA: https://www.iana.org/assignments/tls-parameters#tls-parameters-8
 var DefaultCurves = []CurveID{
 	X25519,
 	CurveP521,
@@ -194,6 +194,8 @@ var DefaultCurves = []CurveID{
 	CurveP256,
 }
 
+// DefaultCurvesTLS13 lists the default set of supported curves for the TLS simulator when using TLS 1.3.
+// Based on recommendations for IANA: https://www.iana.org/assignments/tls-parameters#tls-parameters-8
 var DefaultCurvesTLS13 = []CurveID{
 	X25519MLKEM768,
 	X25519,
