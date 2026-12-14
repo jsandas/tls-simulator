@@ -89,19 +89,52 @@ func deterministicECDHKeyShare(curve ftls.CurveID) (ftls.KeyShare, error) {
 	return ftls.KeyShare{Group: curve, Data: privateKey.PublicKey().Bytes()}, nil
 }
 
-func hybridKeyShare(group ftls.CurveID, curve ftls.CurveID, mlkemKey []byte, mlkemFirst bool) (ftls.KeyShare, error) {
-	ecdhShare, err := deterministicECDHKeyShare(curve)
+type hybridKeyOrder uint8
+
+const (
+	hybridOrderECDHFirst hybridKeyOrder = iota
+	hybridOrderMLKEMFirst
+)
+
+type mlkemEncapsulationKeyFunc func() ([]byte, error)
+
+type hybridKeyShareSpec struct {
+	ecdhCurve               ftls.CurveID
+	mlkemEncapsulationKeyFn mlkemEncapsulationKeyFunc
+	order                   hybridKeyOrder
+}
+
+var hybridKeyShareSpecs = map[ftls.CurveID]hybridKeyShareSpec{
+	ftls.X25519MLKEM768: {
+		ecdhCurve:               ftls.X25519,
+		mlkemEncapsulationKeyFn: mlkem768EncapsulationKey,
+		order:                   hybridOrderMLKEMFirst,
+	},
+	ftls.SecP256r1MLKEM768: {
+		ecdhCurve:               ftls.CurveP256,
+		mlkemEncapsulationKeyFn: mlkem768EncapsulationKey,
+		order:                   hybridOrderECDHFirst,
+	},
+	ftls.SecP384r1MLKEM1024: {
+		ecdhCurve:               ftls.CurveP384,
+		mlkemEncapsulationKeyFn: mlkem1024EncapsulationKey,
+		order:                   hybridOrderECDHFirst,
+	},
+}
+
+func hybridKeyShare(group ftls.CurveID, ecdhCurve ftls.CurveID, mlkemEncapsulationKey []byte, order hybridKeyOrder) (ftls.KeyShare, error) {
+	ecdhShare, err := deterministicECDHKeyShare(ecdhCurve)
 	if err != nil {
 		return ftls.KeyShare{}, err
 	}
 
 	var data []byte
-	if mlkemFirst {
-		data = append([]byte{}, mlkemKey...)
+	if order == hybridOrderMLKEMFirst {
+		data = append([]byte{}, mlkemEncapsulationKey...)
 		data = append(data, ecdhShare.Data...)
 	} else {
 		data = append([]byte{}, ecdhShare.Data...)
-		data = append(data, mlkemKey...)
+		data = append(data, mlkemEncapsulationKey...)
 	}
 
 	return ftls.KeyShare{Group: group, Data: data}, nil
@@ -155,41 +188,23 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 		)
 
 		switch curve {
-		case ftls.X25519:
-			keyShare, err = deterministicECDHKeyShare(ftls.X25519)
-		case ftls.CurveP256:
-			keyShare, err = deterministicECDHKeyShare(ftls.CurveP256)
-		case ftls.CurveP384:
-			keyShare, err = deterministicECDHKeyShare(ftls.CurveP384)
-		case ftls.CurveP521:
-			keyShare, err = deterministicECDHKeyShare(ftls.CurveP521)
-		case ftls.X25519MLKEM768:
-			mlkemKey, mlkemErr := mlkem768EncapsulationKey()
-			if mlkemErr != nil {
-				err = mlkemErr
-			} else {
-				keyShare, err = hybridKeyShare(curve, ftls.X25519, mlkemKey, true)
-			}
-		case ftls.SecP256r1MLKEM768:
-			mlkemKey, mlkemErr := mlkem768EncapsulationKey()
-			if mlkemErr != nil {
-				err = mlkemErr
-			} else {
-				keyShare, err = hybridKeyShare(curve, ftls.CurveP256, mlkemKey, false)
-			}
-		case ftls.SecP384r1MLKEM1024:
-			mlkemKey, mlkemErr := mlkem1024EncapsulationKey()
-			if mlkemErr != nil {
-				err = mlkemErr
-			} else {
-				keyShare, err = hybridKeyShare(curve, ftls.CurveP384, mlkemKey, false)
-			}
+		case ftls.X25519, ftls.CurveP256, ftls.CurveP384, ftls.CurveP521:
+			keyShare, err = deterministicECDHKeyShare(curve)
 		case ftls.MLKEM1024:
 			keyShare, err = deterministicMLKEM1024KeyShare(curve)
 		case ftls.MLKEM768:
 			keyShare, err = deterministicMLKEM768KeyShare(curve)
 		default:
-			continue
+			spec, ok := hybridKeyShareSpecs[curve]
+			if !ok {
+				continue
+			}
+			mlkemEncapsulationKey, mlkemErr := spec.mlkemEncapsulationKeyFn()
+			if mlkemErr != nil {
+				err = mlkemErr
+			} else {
+				keyShare, err = hybridKeyShare(curve, spec.ecdhCurve, mlkemEncapsulationKey, spec.order)
+			}
 		}
 
 		if err != nil {
@@ -218,19 +233,14 @@ func selectTLS13KeyShareCurves(curves []ftls.CurveID) []ftls.CurveID {
 		}
 	}
 
-	switch {
-	case selectedPQC != 0 && hasX25519:
-		if selectedPQC == ftls.X25519 {
-			return []ftls.CurveID{ftls.X25519}
-		}
-		return []ftls.CurveID{selectedPQC, ftls.X25519}
-	case selectedPQC != 0:
-		return []ftls.CurveID{selectedPQC}
-	case hasX25519:
-		return []ftls.CurveID{ftls.X25519}
-	default:
-		return nil
+	result := make([]ftls.CurveID, 0, 2)
+	if selectedPQC != 0 {
+		result = append(result, selectedPQC)
 	}
+	if hasX25519 {
+		result = append(result, ftls.X25519)
+	}
+	return result
 }
 
 // buildClientHello creates a ClientHelloMsg with the specified parameters.
