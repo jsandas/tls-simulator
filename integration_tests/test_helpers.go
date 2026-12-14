@@ -100,6 +100,15 @@ func ValidateCurve(result *simulator.TLSHandshakeResult, offeredCurves []ftls.Cu
 	return fmt.Errorf("negotiated curve 0x%04x is not one of the offered curves", result.CurveID)
 }
 
+// ValidateNegotiatedCurve validates that the server selected exactly the expected curve.
+func ValidateNegotiatedCurve(result *simulator.TLSHandshakeResult, expected ftls.CurveID) error {
+	if result.CurveID != expected {
+		return fmt.Errorf("expected negotiated curve %s, got %s", GetCurveName(expected), GetCurveName(result.CurveID))
+	}
+
+	return nil
+}
+
 // ValidateCipher validates that the negotiated cipher is one of the offered ciphers.
 func ValidateCipher(result *simulator.TLSHandshakeResult, offeredCiphers []uint16) error {
 	for _, cipher := range offeredCiphers {
