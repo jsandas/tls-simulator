@@ -45,13 +45,16 @@ var (
 		0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
 		0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
 	}
-	// Reuse fixed simulator seeds across groups for deterministic output and
-	// stable fingerprints in tests; these are not cryptographically random.
+	// This simulator intentionally reuses one deterministic base seed across
+	// ML-KEM key sizes and ECDH curves to keep output reproducible in tests.
+	// The derived names make that reuse explicit and avoid hidden coupling.
+	// These values are test fixtures, not cryptographic randomness.
 	deterministicMLKEM768Seed  = deterministicMLKEMSeed
 	deterministicMLKEM1024Seed = deterministicMLKEMSeed
 	deterministicP256Seed      = deterministicMLKEMSeed[:32]
 	deterministicP384Seed      = deterministicMLKEMSeed[:48]
-	// ecdh.P521 requires a 66-byte private key seed.
+	// ecdh.P521 requires a 66-byte private key seed, so the 64-byte base seed
+	// is extended by 2 zero bytes to reach the required length.
 	deterministicP521Seed = append(append([]byte{}, deterministicMLKEMSeed...), make([]byte, 2)...)
 )
 
