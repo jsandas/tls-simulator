@@ -109,6 +109,15 @@ The module can identify and analyze:
   - **MLKEM768**: ML-KEM-768
   - **MLKEM1024**: ML-KEM-1024
 
+For TLS 1.3 ClientHello generation, the simulator advertises all configured
+`SupportedCurves`, but only sends key shares for:
+- the first offered PQC/hybrid group (`X25519MLKEM768`,
+  `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM768`, or `MLKEM1024`)
+- plus `X25519` when it is offered
+
+If no TLS 1.3 key share can be built from the offered groups, handshake
+construction fails with an explicit error.
+
 - **DH (Finite Field Diffie-Hellman)**: Identifies DH key exchange parameters
   - **ffdhe1024**: 1024-bit keys (legacy, not in RFC 7919)
   - **ffdhe2048**: 2048-bit keys (RFC 7919)
@@ -162,6 +171,11 @@ type TLSHandshakeResult struct {
     Error       error                 // Any parsing errors
 }
 ```
+
+### Alert handling behavior
+
+Before any `ServerHello`/`ServerKeyExchange` is parsed, both fatal and warning
+TLS alerts (including `close_notify`) are treated as terminal handshake errors.
 
 ## Examples
 

@@ -43,9 +43,6 @@ func TestSendClientHelloReturnsPartialResponse(t *testing.T) {
 		buf := make([]byte, 4096)
 		_, _ = conn.Read(buf)
 		_, _ = conn.Write(alertRecord)
-		if tcpConn, ok := conn.(*net.TCPConn); ok {
-			_ = tcpConn.SetLinger(0)
-		}
 	}()
 
 	resp, err := sendClientHello(l.Addr().String(), []byte{0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00})
@@ -54,6 +51,39 @@ func TestSendClientHelloReturnsPartialResponse(t *testing.T) {
 	}
 	if string(resp) != string(alertRecord) {
 		t.Fatalf("unexpected partial response: got %x, want %x", resp, alertRecord)
+	}
+	<-serverDone
+}
+
+func TestSendClientHelloRejectsPartialResponseOnConnectionReset(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer l.Close()
+
+	alertRecord := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+	serverDone := make(chan struct{})
+
+	go func() {
+		defer close(serverDone)
+		conn, acceptErr := l.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write(alertRecord)
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			_ = tcpConn.SetLinger(0)
+		}
+	}()
+
+	_, err = sendClientHello(l.Addr().String(), []byte{0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00})
+	if err == nil {
+		t.Fatal("expected read error when peer resets connection after partial response")
 	}
 	<-serverDone
 }
@@ -362,6 +392,13 @@ func TestBuildClientHello(t *testing.T) {
 			t.Errorf("expected TLS 1.3 default ciphers length %d, got %d",
 				len(ftls.DefaultCipherSuitesTLS13), len(ch.CipherSuites))
 		}
+
+		if len(ch.KeyShares) != 2 {
+			t.Fatalf("expected 2 default TLS 1.3 key shares, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.X25519MLKEM768 || ch.KeyShares[1].Group != ftls.X25519 {
+			t.Fatalf("unexpected default TLS 1.3 key share groups: %+v", ch.KeyShares)
+		}
 	})
 
 	t.Run("custom ciphers and curves", func(t *testing.T) {
@@ -439,6 +476,34 @@ func TestBuildClientHello(t *testing.T) {
 
 		if !hasMLDSA44 || !hasMLDSA65 || !hasMLDSA87 {
 			t.Fatalf("expected ML-DSA signature schemes in ClientHello, got %v", ch.SupportedSignatureAlgorithms)
+		}
+	})
+
+	t.Run("TLS 1.3 key shares use first PQC group plus X25519", func(t *testing.T) {
+		curves := []ftls.CurveID{
+			ftls.SecP384r1MLKEM1024,
+			ftls.MLKEM1024,
+			ftls.X25519,
+			ftls.CurveP256,
+		}
+
+		ch, err := buildClientHello(tls.VersionTLS13, nil, curves, "share.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+
+		if len(ch.KeyShares) != 2 {
+			t.Fatalf("expected 2 key shares, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.SecP384r1MLKEM1024 || ch.KeyShares[1].Group != ftls.X25519 {
+			t.Fatalf("unexpected key share groups: %+v", ch.KeyShares)
+		}
+	})
+
+	t.Run("TLS 1.3 errors when no shareable group is offered", func(t *testing.T) {
+		_, err := buildClientHello(tls.VersionTLS13, nil, []ftls.CurveID{ftls.DH2048}, "share.test")
+		if err == nil {
+			t.Fatal("expected error when no TLS 1.3 key shares can be built")
 		}
 	})
 }
@@ -859,7 +924,7 @@ func TestGetHandshakeMessages(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected malformed TLS alert error")
 		}
-		if got, want := err.Error(), "TLS alert with malformed payload"; got != want {
+		if got, want := err.Error(), "TLS alert with malformed payload length 1"; got != want {
 			t.Fatalf("unexpected alert error: got %q, want %q", got, want)
 		}
 	})

@@ -6,7 +6,9 @@ import (
 	"crypto/mlkem"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -43,6 +45,14 @@ var (
 		0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
 		0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
 	}
+	// Reuse fixed simulator seeds across groups for deterministic output and
+	// stable fingerprints in tests; these are not cryptographically random.
+	deterministicMLKEM768Seed  = deterministicMLKEMSeed
+	deterministicMLKEM1024Seed = deterministicMLKEMSeed
+	deterministicP256Seed      = deterministicMLKEMSeed[:32]
+	deterministicP384Seed      = deterministicMLKEMSeed[:48]
+	// ecdh.P521 requires a 66-byte private key seed.
+	deterministicP521Seed = append(append([]byte{}, deterministicMLKEMSeed...), make([]byte, 2)...)
 )
 
 var tlsAlertNames = map[uint8]string{
@@ -67,7 +77,7 @@ func deterministicX25519MLKEM768KeyShare() (ftls.KeyShare, error) {
 		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic X25519 private key: %w", err)
 	}
 
-	mlkemDecapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
+	mlkemDecapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicMLKEM768Seed)
 	if err != nil {
 		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic ML-KEM-768 decapsulation key: %w", err)
 	}
@@ -93,13 +103,13 @@ func deterministicECDHKeyShare(curve ftls.CurveID) (ftls.KeyShare, error) {
 		seed = deterministicX25519PrivateKey
 	case ftls.CurveP256:
 		ecdhCurve = ecdh.P256()
-		seed = deterministicMLKEMSeed[:32]
+		seed = deterministicP256Seed
 	case ftls.CurveP384:
 		ecdhCurve = ecdh.P384()
-		seed = deterministicMLKEMSeed[:48]
+		seed = deterministicP384Seed
 	case ftls.CurveP521:
 		ecdhCurve = ecdh.P521()
-		seed = append(append([]byte{}, deterministicMLKEMSeed...), make([]byte, 2)...)
+		seed = deterministicP521Seed
 	default:
 		return ftls.KeyShare{}, fmt.Errorf("unsupported key share curve: %v", curve)
 	}
@@ -124,7 +134,7 @@ func hybridKeyShare(group ftls.CurveID, curve ftls.CurveID, mlkemKey []byte) (ft
 }
 
 func deterministicMLKEM768KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
-	decapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicMLKEMSeed)
+	decapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicMLKEM768Seed)
 	if err != nil {
 		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic ML-KEM-768 decapsulation key: %w", err)
 	}
@@ -132,7 +142,7 @@ func deterministicMLKEM768KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
 }
 
 func deterministicMLKEM1024KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
-	decapsulationKey, err := mlkem.NewDecapsulationKey1024(deterministicMLKEMSeed)
+	decapsulationKey, err := mlkem.NewDecapsulationKey1024(deterministicMLKEM1024Seed)
 	if err != nil {
 		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic ML-KEM-1024 decapsulation key: %w", err)
 	}
@@ -141,8 +151,14 @@ func deterministicMLKEM1024KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
 
 func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 	var keyShares []ftls.KeyShare
+	seenGroups := make(map[ftls.CurveID]struct{}, len(curves))
 
 	for _, curve := range curves {
+		if _, seen := seenGroups[curve]; seen {
+			continue
+		}
+		seenGroups[curve] = struct{}{}
+
 		var (
 			keyShare ftls.KeyShare
 			err      error
@@ -184,25 +200,42 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 		if err != nil {
 			return nil, err
 		}
-
-		duplicate := false
-		for _, ks := range keyShares {
-			if ks.Group == keyShare.Group {
-				duplicate = true
-				break
-			}
-		}
-		if duplicate {
-			continue
-		}
 		keyShares = append(keyShares, keyShare)
 	}
 
-	if len(keyShares) == 0 {
-		return nil, nil
+	return keyShares, nil
+}
+
+func selectTLS13KeyShareCurves(curves []ftls.CurveID) []ftls.CurveID {
+	var (
+		selectedPQC ftls.CurveID
+		hasX25519   bool
+	)
+
+	for _, curve := range curves {
+		switch curve {
+		case ftls.X25519:
+			hasX25519 = true
+		case ftls.X25519MLKEM768, ftls.SecP256r1MLKEM768, ftls.SecP384r1MLKEM1024, ftls.MLKEM768, ftls.MLKEM1024:
+			if selectedPQC == 0 {
+				selectedPQC = curve
+			}
+		}
 	}
 
-	return keyShares, nil
+	switch {
+	case selectedPQC != 0 && hasX25519:
+		if selectedPQC == ftls.X25519 {
+			return []ftls.CurveID{ftls.X25519}
+		}
+		return []ftls.CurveID{selectedPQC, ftls.X25519}
+	case selectedPQC != 0:
+		return []ftls.CurveID{selectedPQC}
+	case hasX25519:
+		return []ftls.CurveID{ftls.X25519}
+	default:
+		return nil
+	}
 }
 
 // buildClientHello creates a ClientHelloMsg with the specified parameters.
@@ -249,9 +282,17 @@ func buildClientHello(protocolVer uint16, ciphers []uint16,
 		}
 	}
 
-	keyShares, err := buildKeyShares(clientMsg.SupportedCurves)
+	keyShareCurves := clientMsg.SupportedCurves
+	if protocolVer == tls.VersionTLS13 {
+		keyShareCurves = selectTLS13KeyShareCurves(clientMsg.SupportedCurves)
+	}
+
+	keyShares, err := buildKeyShares(keyShareCurves)
 	if err != nil {
 		return nil, err
+	}
+	if protocolVer == tls.VersionTLS13 && len(clientMsg.SupportedCurves) > 0 && len(keyShares) == 0 {
+		return nil, fmt.Errorf("no TLS 1.3 key shares could be built from supported curves")
 	}
 
 	clientMsg.KeyShares = keyShares
@@ -408,7 +449,7 @@ func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
 		}
 
 		if err != nil {
-			if len(resp) > 0 {
+			if len(resp) > 0 && (isTimeoutError(err) || errors.Is(err, io.EOF)) {
 				return resp, nil
 			}
 			if isTimeoutError(err) {
@@ -454,6 +495,8 @@ func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, e
 			if len(recordPayload) == 2 {
 				alertLevel := recordPayload[0]
 				alertDescription := recordPayload[1]
+				// Fatal alerts are always terminal. Warning alerts are also treated
+				// as terminal until we have parsed a ServerHello or ServerKeyExchange.
 				if alertLevel == 2 || (serverHello == nil && serverKeyExchange == nil) {
 					return nil, nil, fmt.Errorf("TLS alert: %s (0x%02x)",
 						tlsAlertName(alertDescription), alertDescription)
@@ -461,7 +504,7 @@ func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, e
 				i += 5 + length
 				continue
 			}
-			return nil, nil, fmt.Errorf("TLS alert with malformed payload")
+			return nil, nil, fmt.Errorf("TLS alert with malformed payload length %d", len(recordPayload))
 		}
 
 		if contentType == 0x16 { // Handshake
