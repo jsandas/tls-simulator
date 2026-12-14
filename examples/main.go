@@ -53,9 +53,7 @@ func main() {
 		tls.TLS_AES_128_GCM_SHA256,
 	}
 
-	curvesTLS13 := []ftls.CurveID{ftls.X25519MLKEM768, ftls.X25519, ftls.CurveP256, ftls.CurveP384, ftls.CurveP521}
-
-	result2, err := simulator.PerformTLSHandshake(tls.VersionTLS13, ciphersTLS13, curvesTLS13, "localhost:443")
+	result2, err := simulator.PerformTLSHandshake(tls.VersionTLS13, ciphersTLS13, ftls.DefaultCurvesTLS13, "localhost:443")
 	if err != nil {
 		log.Printf("TLS 1.3 handshake failed: %v", err)
 		return
