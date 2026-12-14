@@ -140,7 +140,7 @@ func deterministicMLKEM1024KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
 }
 
 func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
-	var keyShares []ftls.KeyShare
+	keyShares := make([]ftls.KeyShare, 0, len(curves))
 	seenGroups := make(map[ftls.CurveID]struct{}, len(curves))
 
 	for _, curve := range curves {

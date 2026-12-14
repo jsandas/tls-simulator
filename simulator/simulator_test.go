@@ -561,6 +561,9 @@ func TestBuildKeyShares(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+		if keyShares == nil {
+			t.Fatal("expected empty key share slice, got nil")
+		}
 		if len(keyShares) != 0 {
 			t.Fatalf("expected no key shares for unsupported curves, got %+v", keyShares)
 		}
