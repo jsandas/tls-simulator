@@ -185,8 +185,9 @@ var TLSAlertToName = map[uint8]string{
 	116: "certificate_required", 120: "no_application_protocol", 121: "ech_required",
 }
 
-// DefaultCurves lists the default set of supported curves for the TLS simulator.
-// Based on recommendations for IANA: https://www.iana.org/assignments/tls-parameters#tls-parameters-8
+// DefaultCurves lists default supported groups for TLS <=1.2, based on groups
+// marked Recommended=Y in the IANA TLS Supported Groups registry.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-8
 var DefaultCurves = []CurveID{
 	X25519,
 	CurveP521,
@@ -194,8 +195,11 @@ var DefaultCurves = []CurveID{
 	CurveP256,
 }
 
-// DefaultCurvesTLS13 lists the default set of supported curves for the TLS simulator when using TLS 1.3.
-// Based on recommendations for IANA: https://www.iana.org/assignments/tls-parameters#tls-parameters-8
+// DefaultCurvesTLS13 lists default supported groups for TLS 1.3, based on
+// groups marked Recommended=Y in the IANA TLS Supported Groups registry.
+// CurveP521 is omitted here to keep TLS 1.3 ClientHello key_share payloads
+// smaller while still advertising modern classical and hybrid choices.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-8
 var DefaultCurvesTLS13 = []CurveID{
 	X25519MLKEM768,
 	X25519,
@@ -203,42 +207,42 @@ var DefaultCurvesTLS13 = []CurveID{
 	CurveP256,
 }
 
-// Curve names used in the TLS protocol and MLKEM extensions.
+// IANA TLS supported-group names.
 // https://www.iana.org/assignments/tls-parameters
 const (
-	curveX25519             = "x25519"
-	curveP256               = "secp256r1"
-	curveP384               = "secp384r1"
-	curveP521               = "secp521r1"
-	curveDH1024             = "ffdhe1024"
-	curveDH2048             = "ffdhe2048"
-	curveDH3072             = "ffdhe3072"
-	curveDH4096             = "ffdhe4096"
-	curveDH6144             = "ffdhe6144"
-	curveDH8192             = "ffdhe8192"
-	curveX25519MLKEM768     = "X25519MLKEM768"
-	curveSecP256r1MLKEM768  = "SecP256r1MLKEM768"
-	curveSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
-	curveMLKEM768           = "MLKEM768"
-	curveMLKEM1024          = "MLKEM1024"
+	curveNameX25519             = "x25519"
+	curveNameP256               = "secp256r1"
+	curveNameP384               = "secp384r1"
+	curveNameP521               = "secp521r1"
+	curveNameDH1024             = "ffdhe1024"
+	curveNameDH2048             = "ffdhe2048"
+	curveNameDH3072             = "ffdhe3072"
+	curveNameDH4096             = "ffdhe4096"
+	curveNameDH6144             = "ffdhe6144"
+	curveNameDH8192             = "ffdhe8192"
+	curveNameX25519MLKEM768     = "X25519MLKEM768"
+	curveNameSecP256r1MLKEM768  = "SecP256r1MLKEM768"
+	curveNameSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
+	curveNameMLKEM768           = "MLKEM768"
+	curveNameMLKEM1024          = "MLKEM1024"
 )
 
 var CurveIDToName = map[CurveID]string{
-	X25519:             curveX25519,
-	CurveP256:          curveP256,
-	CurveP384:          curveP384,
-	CurveP521:          curveP521,
-	DH1024:             curveDH1024,
-	DH2048:             curveDH2048,
-	DH3072:             curveDH3072,
-	DH4096:             curveDH4096,
-	DH6144:             curveDH6144,
-	DH8192:             curveDH8192,
-	X25519MLKEM768:     curveX25519MLKEM768,
-	SecP256r1MLKEM768:  curveSecP256r1MLKEM768,
-	SecP384r1MLKEM1024: curveSecP384r1MLKEM1024,
-	MLKEM768:           curveMLKEM768,
-	MLKEM1024:          curveMLKEM1024,
+	X25519:             curveNameX25519,
+	CurveP256:          curveNameP256,
+	CurveP384:          curveNameP384,
+	CurveP521:          curveNameP521,
+	DH1024:             curveNameDH1024, // Legacy local label; not an IANA-registered supported group codepoint.
+	DH2048:             curveNameDH2048,
+	DH3072:             curveNameDH3072,
+	DH4096:             curveNameDH4096,
+	DH6144:             curveNameDH6144,
+	DH8192:             curveNameDH8192,
+	X25519MLKEM768:     curveNameX25519MLKEM768,
+	SecP256r1MLKEM768:  curveNameSecP256r1MLKEM768,
+	SecP384r1MLKEM1024: curveNameSecP384r1MLKEM1024,
+	MLKEM768:           curveNameMLKEM768,
+	MLKEM1024:          curveNameMLKEM1024,
 }
 
 var ProtocolToName = map[int]string{

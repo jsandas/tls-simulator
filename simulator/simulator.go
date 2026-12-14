@@ -35,7 +35,7 @@ var (
 		0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
 		0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
 	}
-	deterministicMLKEMSeed = []byte{
+	deterministicBaseSeed = []byte{
 		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
 		0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 		0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
@@ -49,44 +49,42 @@ var (
 	// ML-KEM key sizes and ECDH curves to keep output reproducible in tests.
 	// The derived names make that reuse explicit and avoid hidden coupling.
 	// These values are test fixtures, not cryptographic randomness.
-	deterministicMLKEM768Seed  = deterministicMLKEMSeed
-	deterministicMLKEM1024Seed = deterministicMLKEMSeed
-	deterministicP256Seed      = deterministicMLKEMSeed[:32]
-	deterministicP384Seed      = deterministicMLKEMSeed[:48]
+	deterministicP256Seed = deterministicBaseSeed[:32]
+	deterministicP384Seed = deterministicBaseSeed[:48]
 	// ecdh.P521 requires a 66-byte private key seed, so the 64-byte base seed
 	// is extended by 2 zero bytes to reach the required length.
-	deterministicP521Seed = append(append([]byte{}, deterministicMLKEMSeed...), make([]byte, 2)...)
+	deterministicP521Seed = append(append([]byte{}, deterministicBaseSeed...), make([]byte, 2)...)
 )
 
-func deterministicECDHKeyShare(curve ftls.CurveID) (ftls.KeyShare, error) {
+func deterministicECDHKeyShare(ecdhGroup ftls.CurveID) (ftls.KeyShare, error) {
 	var (
-		ecdhCurve ecdh.Curve
+		curveImpl ecdh.Curve
 		seed      []byte
 	)
 
-	switch curve {
+	switch ecdhGroup {
 	case ftls.X25519:
-		ecdhCurve = ecdh.X25519()
+		curveImpl = ecdh.X25519()
 		seed = deterministicX25519PrivateKey
 	case ftls.CurveP256:
-		ecdhCurve = ecdh.P256()
+		curveImpl = ecdh.P256()
 		seed = deterministicP256Seed
 	case ftls.CurveP384:
-		ecdhCurve = ecdh.P384()
+		curveImpl = ecdh.P384()
 		seed = deterministicP384Seed
 	case ftls.CurveP521:
-		ecdhCurve = ecdh.P521()
+		curveImpl = ecdh.P521()
 		seed = deterministicP521Seed
 	default:
-		return ftls.KeyShare{}, fmt.Errorf("unsupported key share curve: %v", curve)
+		return ftls.KeyShare{}, fmt.Errorf("unsupported key share curve: %v", ecdhGroup)
 	}
 
-	privateKey, err := ecdhCurve.NewPrivateKey(seed)
+	privateKey, err := curveImpl.NewPrivateKey(seed)
 	if err != nil {
-		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic %v private key: %w", curve, err)
+		return ftls.KeyShare{}, fmt.Errorf("failed to create deterministic %v private key: %w", ecdhGroup, err)
 	}
 
-	return ftls.KeyShare{Group: curve, Data: privateKey.PublicKey().Bytes()}, nil
+	return ftls.KeyShare{Group: ecdhGroup, Data: privateKey.PublicKey().Bytes()}, nil
 }
 
 type hybridKeyOrder uint8
@@ -99,31 +97,31 @@ const (
 type mlkemEncapsulationKeyFunc func() ([]byte, error)
 
 type hybridKeyShareSpec struct {
-	ecdhCurve               ftls.CurveID
+	ecdhGroup               ftls.CurveID
 	mlkemEncapsulationKeyFn mlkemEncapsulationKeyFunc
 	order                   hybridKeyOrder
 }
 
 var hybridKeyShareSpecs = map[ftls.CurveID]hybridKeyShareSpec{
 	ftls.X25519MLKEM768: {
-		ecdhCurve:               ftls.X25519,
+		ecdhGroup:               ftls.X25519,
 		mlkemEncapsulationKeyFn: mlkem768EncapsulationKey,
 		order:                   hybridOrderMLKEMFirst,
 	},
 	ftls.SecP256r1MLKEM768: {
-		ecdhCurve:               ftls.CurveP256,
+		ecdhGroup:               ftls.CurveP256,
 		mlkemEncapsulationKeyFn: mlkem768EncapsulationKey,
 		order:                   hybridOrderECDHFirst,
 	},
 	ftls.SecP384r1MLKEM1024: {
-		ecdhCurve:               ftls.CurveP384,
+		ecdhGroup:               ftls.CurveP384,
 		mlkemEncapsulationKeyFn: mlkem1024EncapsulationKey,
 		order:                   hybridOrderECDHFirst,
 	},
 }
 
-func hybridKeyShare(group ftls.CurveID, ecdhCurve ftls.CurveID, mlkemEncapsulationKey []byte, order hybridKeyOrder) (ftls.KeyShare, error) {
-	ecdhShare, err := deterministicECDHKeyShare(ecdhCurve)
+func hybridKeyShare(group ftls.CurveID, ecdhGroup ftls.CurveID, mlkemEncapsulationKey []byte, order hybridKeyOrder) (ftls.KeyShare, error) {
+	ecdhShare, err := deterministicECDHKeyShare(ecdhGroup)
 	if err != nil {
 		return ftls.KeyShare{}, err
 	}
@@ -141,7 +139,7 @@ func hybridKeyShare(group ftls.CurveID, ecdhCurve ftls.CurveID, mlkemEncapsulati
 }
 
 func mlkem768EncapsulationKey() ([]byte, error) {
-	decapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicMLKEM768Seed)
+	decapsulationKey, err := mlkem.NewDecapsulationKey768(deterministicBaseSeed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create deterministic ML-KEM-768 decapsulation key: %w", err)
 	}
@@ -149,27 +147,27 @@ func mlkem768EncapsulationKey() ([]byte, error) {
 }
 
 func mlkem1024EncapsulationKey() ([]byte, error) {
-	decapsulationKey, err := mlkem.NewDecapsulationKey1024(deterministicMLKEM1024Seed)
+	decapsulationKey, err := mlkem.NewDecapsulationKey1024(deterministicBaseSeed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create deterministic ML-KEM-1024 decapsulation key: %w", err)
 	}
 	return decapsulationKey.EncapsulationKey().Bytes(), nil
 }
 
-func deterministicMLKEM768KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
+func deterministicMLKEM768KeyShare() (ftls.KeyShare, error) {
 	encapsulationKey, err := mlkem768EncapsulationKey()
 	if err != nil {
 		return ftls.KeyShare{}, err
 	}
-	return ftls.KeyShare{Group: group, Data: encapsulationKey}, nil
+	return ftls.KeyShare{Group: ftls.MLKEM768, Data: encapsulationKey}, nil
 }
 
-func deterministicMLKEM1024KeyShare(group ftls.CurveID) (ftls.KeyShare, error) {
+func deterministicMLKEM1024KeyShare() (ftls.KeyShare, error) {
 	encapsulationKey, err := mlkem1024EncapsulationKey()
 	if err != nil {
 		return ftls.KeyShare{}, err
 	}
-	return ftls.KeyShare{Group: group, Data: encapsulationKey}, nil
+	return ftls.KeyShare{Group: ftls.MLKEM1024, Data: encapsulationKey}, nil
 }
 
 func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
@@ -191,19 +189,21 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 		case ftls.X25519, ftls.CurveP256, ftls.CurveP384, ftls.CurveP521:
 			keyShare, err = deterministicECDHKeyShare(curve)
 		case ftls.MLKEM1024:
-			keyShare, err = deterministicMLKEM1024KeyShare(curve)
+			keyShare, err = deterministicMLKEM1024KeyShare()
 		case ftls.MLKEM768:
-			keyShare, err = deterministicMLKEM768KeyShare(curve)
+			keyShare, err = deterministicMLKEM768KeyShare()
 		default:
 			spec, ok := hybridKeyShareSpecs[curve]
 			if !ok {
+				// Skip groups that do not use the TLS 1.3 key_share payload format,
+				// such as finite-field ffdhe groups.
 				continue
 			}
 			mlkemEncapsulationKey, mlkemErr := spec.mlkemEncapsulationKeyFn()
 			if mlkemErr != nil {
 				err = mlkemErr
 			} else {
-				keyShare, err = hybridKeyShare(curve, spec.ecdhCurve, mlkemEncapsulationKey, spec.order)
+				keyShare, err = hybridKeyShare(curve, spec.ecdhGroup, mlkemEncapsulationKey, spec.order)
 			}
 		}
 
