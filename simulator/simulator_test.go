@@ -500,6 +500,39 @@ func TestBuildClientHello(t *testing.T) {
 		}
 	})
 
+	t.Run("TLS 1.3 key shares preserve offered-group order", func(t *testing.T) {
+		curves := []ftls.CurveID{
+			ftls.CurveP256,
+			ftls.X25519MLKEM768,
+			ftls.CurveP384,
+		}
+
+		ch, err := buildClientHello(tls.VersionTLS13, nil, curves, "share.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+		if len(ch.KeyShares) != 2 {
+			t.Fatalf("expected 2 key shares, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.CurveP256 || ch.KeyShares[1].Group != ftls.X25519MLKEM768 {
+			t.Fatalf("unexpected key share groups: %+v", ch.KeyShares)
+		}
+	})
+
+	t.Run("TLS 1.3 classical-only curves use first supported classical share", func(t *testing.T) {
+		curves := []ftls.CurveID{ftls.CurveP384, ftls.CurveP256}
+		ch, err := buildClientHello(tls.VersionTLS13, nil, curves, "share.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+		if len(ch.KeyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.CurveP384 {
+			t.Fatalf("expected CurveP384 key share, got %v", ch.KeyShares[0].Group)
+		}
+	})
+
 	t.Run("TLS 1.3 errors when no shareable group is offered", func(t *testing.T) {
 		_, err := buildClientHello(tls.VersionTLS13, nil, []ftls.CurveID{ftls.DH2048}, "share.test")
 		if err == nil {

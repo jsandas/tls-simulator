@@ -216,31 +216,51 @@ func buildKeyShares(curves []ftls.CurveID) ([]ftls.KeyShare, error) {
 	return keyShares, nil
 }
 
+func isTLS13PQCShareCurve(curve ftls.CurveID) bool {
+	switch curve {
+	case ftls.X25519MLKEM768, ftls.SecP256r1MLKEM768, ftls.SecP384r1MLKEM1024, ftls.MLKEM768, ftls.MLKEM1024:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTLS13ClassicalShareCurve(curve ftls.CurveID) bool {
+	switch curve {
+	case ftls.X25519, ftls.CurveP256, ftls.CurveP384, ftls.CurveP521:
+		return true
+	default:
+		return false
+	}
+}
+
+// selectTLS13KeyShareCurves picks at most one PQC/hybrid group and one
+// classical ECDH group, preserving the caller's offered-group order.
 func selectTLS13KeyShareCurves(curves []ftls.CurveID) []ftls.CurveID {
-	var (
-		selectedPQC ftls.CurveID
-		hasX25519   bool
-	)
+	selected := make([]ftls.CurveID, 0, 2)
+	hasPQC := false
+	hasClassical := false
 
 	for _, curve := range curves {
-		switch curve {
-		case ftls.X25519:
-			hasX25519 = true
-		case ftls.X25519MLKEM768, ftls.SecP256r1MLKEM768, ftls.SecP384r1MLKEM1024, ftls.MLKEM768, ftls.MLKEM1024:
-			if selectedPQC == 0 {
-				selectedPQC = curve
+		if !hasPQC && isTLS13PQCShareCurve(curve) {
+			selected = append(selected, curve)
+			hasPQC = true
+			if hasClassical {
+				break
+			}
+			continue
+		}
+
+		if !hasClassical && isTLS13ClassicalShareCurve(curve) {
+			selected = append(selected, curve)
+			hasClassical = true
+			if hasPQC {
+				break
 			}
 		}
 	}
 
-	result := make([]ftls.CurveID, 0, 2)
-	if selectedPQC != 0 {
-		result = append(result, selectedPQC)
-	}
-	if hasX25519 {
-		result = append(result, ftls.X25519)
-	}
-	return result
+	return selected
 }
 
 // buildClientHello creates a ClientHelloMsg with the specified parameters.
