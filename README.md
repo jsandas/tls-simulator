@@ -130,7 +130,7 @@ construction fails with an explicit error.
   - **ffdhe6144**: 6144-bit keys (RFC 7919)
   - **ffdhe8192**: 8192-bit keys (RFC 7919)
 
-### Breaking Change: IANA Curve Names
+### Release note: breaking change in curve display names
 
 The curve display names now match their IANA TLS named-group names. Code using
 `CurveIDToName` or depending on the previous display strings must update:
@@ -150,6 +150,8 @@ The curve display names now match their IANA TLS named-group names. Code using
 
 This is a breaking change for consumers that compare or serialize
 `CurveIDToName` values. The numeric `CurveID` constants are unchanged.
+Helpers that surface `CurveIDToName` values (for example
+`integration_tests.GetCurveName`) now return these IANA names.
 
 ## API Reference
 

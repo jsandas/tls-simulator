@@ -301,9 +301,9 @@ func buildClientHello(protocolVer uint16, ciphers []uint16,
 	if len(curves) == 0 {
 		switch protocolVer {
 		case tls.VersionTLS13:
-			clientMsg.SupportedCurves = ftls.DefaultCurvesTLS13
+			clientMsg.SupportedCurves = append([]ftls.CurveID(nil), ftls.DefaultCurvesTLS13...)
 		default:
-			clientMsg.SupportedCurves = ftls.DefaultCurves
+			clientMsg.SupportedCurves = append([]ftls.CurveID(nil), ftls.DefaultCurves...)
 		}
 	}
 
@@ -474,6 +474,8 @@ func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
 		}
 
 		if err != nil {
+			// A peer may close immediately after sending ServerHello records; keep
+			// successfully read bytes for timeout/EOF so parsing can proceed.
 			if len(resp) > 0 && (isTimeoutError(err) || errors.Is(err, io.EOF)) {
 				return resp, nil
 			}
