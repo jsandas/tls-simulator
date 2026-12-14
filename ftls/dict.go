@@ -206,16 +206,16 @@ var DefaultCurvesTLS13 = []CurveID{
 // Curve names used in the TLS protocol and MLKEM extensions.
 // https://www.iana.org/assignments/tls-parameters
 const (
-	curveX25519             = "x25519"
-	curveP256               = "secp256r1"
-	curveP384               = "secp384r1"
-	curveP521               = "secp521r1"
-	curveDH1024             = "ffdhe1024"
-	curveDH2048             = "ffdhe2048"
-	curveDH3072             = "ffdhe3072"
-	curveDH4096             = "ffdhe4096"
-	curveDH6144             = "ffdhe6144"
-	curveDH8192             = "ffdhe8192"
+	curvex25519             = "x25519"
+	curvesecp256r1          = "secp256r1"
+	curvesecp384r1          = "secp384r1"
+	curvesecp521r1          = "secp521r1"
+	curveffdhe1024          = "ffdhe1024"
+	curveffdhe2048          = "ffdhe2048"
+	curveffdhe3072          = "ffdhe3072"
+	curveffdhe4096          = "ffdhe4096"
+	curveffdhe6144          = "ffdhe6144"
+	curveffdhe8192          = "ffdhe8192"
 	curveX25519MLKEM768     = "X25519MLKEM768"
 	curveSecP256r1MLKEM768  = "SecP256r1MLKEM768"
 	curveSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
@@ -224,16 +224,16 @@ const (
 )
 
 var CurveIDToName = map[CurveID]string{
-	X25519:             curveX25519,
-	CurveP256:          curveP256,
-	CurveP384:          curveP384,
-	CurveP521:          curveP521,
-	DH1024:             curveDH1024,
-	DH2048:             curveDH2048,
-	DH3072:             curveDH3072,
-	DH4096:             curveDH4096,
-	DH6144:             curveDH6144,
-	DH8192:             curveDH8192,
+	X25519:             curvex25519,
+	CurveP256:          curvesecp256r1,
+	CurveP384:          curvesecp384r1,
+	CurveP521:          curvesecp521r1,
+	DH1024:             curveffdhe1024,
+	DH2048:             curveffdhe2048,
+	DH3072:             curveffdhe3072,
+	DH4096:             curveffdhe4096,
+	DH6144:             curveffdhe6144,
+	DH8192:             curveffdhe8192,
 	X25519MLKEM768:     curveX25519MLKEM768,
 	SecP256r1MLKEM768:  curveSecP256r1MLKEM768,
 	SecP384r1MLKEM1024: curveSecP384r1MLKEM1024,
