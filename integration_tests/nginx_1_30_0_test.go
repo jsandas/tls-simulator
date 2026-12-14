@@ -304,8 +304,35 @@ func TestNginx1300_TLS13_PQCOnly_MLKEM(t *testing.T) {
 	}
 }
 
-// TestNginx1300_TLS13_PQCFallback_X25519 tests fallback negotiation when PQC and classical groups are both offered.
-func TestNginx1300_TLS13_PQCFallback_X25519(t *testing.T) {
+// TestNginx1300_TLS13_PQCOnly_SecP384r1MLKEM1024 tests TLS 1.3 negotiation for the P-384 ML-KEM-1024 hybrid.
+func TestNginx1300_TLS13_PQCOnly_SecP384r1MLKEM1024(t *testing.T) {
+	var ciphers []uint16
+	curves := []ftls.CurveID{
+		ftls.SecP384r1MLKEM1024,
+	}
+
+	result, err := simulator.PerformTLSHandshake(
+		tls.VersionTLS13,
+		ciphers,
+		curves,
+		Nginx1300_PQC_Addr,
+	)
+	if err != nil {
+		t.Fatalf("TLS 1.3 SecP384r1MLKEM1024-only handshake failed: %v", err)
+	}
+
+	if err := ValidateTLSResult(result, tls.VersionTLS13); err != nil {
+		t.Fatalf("Invalid TLS result: %v", err)
+	}
+
+	if result.CurveID != ftls.SecP384r1MLKEM1024 {
+		t.Fatalf("expected negotiated curve %s, got %s", GetCurveName(ftls.SecP384r1MLKEM1024), GetCurveName(result.CurveID))
+	}
+}
+
+// TestNginx1300_TLS13_PQCAndClassicalOffered_ServerSelectsPQC verifies that when both a PQC
+// hybrid and a classical group are offered to a PQC-capable server, the server selects the PQC group.
+func TestNginx1300_TLS13_PQCAndClassicalOffered_ServerSelectsPQC(t *testing.T) {
 	var ciphers []uint16
 	curves := []ftls.CurveID{
 		ftls.X25519MLKEM768,
@@ -319,14 +346,43 @@ func TestNginx1300_TLS13_PQCFallback_X25519(t *testing.T) {
 		Nginx1300_PQC_Addr,
 	)
 	if err != nil {
-		t.Fatalf("TLS 1.3 PQC fallback handshake failed: %v", err)
+		t.Fatalf("TLS 1.3 PQC-and-classical handshake failed: %v", err)
 	}
 
 	if err := ValidateTLSResult(result, tls.VersionTLS13); err != nil {
 		t.Fatalf("Invalid TLS result: %v", err)
 	}
 
-	if err := ValidateCurve(result, curves); err != nil {
+	if err := ValidateNegotiatedCurve(result, ftls.X25519MLKEM768); err != nil {
+		t.Fatalf("Curve validation failed: %v", err)
+	}
+}
+
+// TestNginx1300_TLS13_PQCOffered_ServerFallsBackToX25519 verifies that when the client offers a
+// PQC hybrid the server does not support, the server selects the offered classical group instead.
+// The non-PQC service is configured with ssl_ecdh_curve X25519:prime256v1:secp384r1:secp521r1.
+func TestNginx1300_TLS13_PQCOffered_ServerFallsBackToX25519(t *testing.T) {
+	var ciphers []uint16
+	curves := []ftls.CurveID{
+		ftls.X25519MLKEM768,
+		ftls.X25519,
+	}
+
+	result, err := simulator.PerformTLSHandshake(
+		tls.VersionTLS13,
+		ciphers,
+		curves,
+		Nginx1300_TLS10_TLS13_Addr,
+	)
+	if err != nil {
+		t.Fatalf("TLS 1.3 fallback handshake failed: %v", err)
+	}
+
+	if err := ValidateTLSResult(result, tls.VersionTLS13); err != nil {
+		t.Fatalf("Invalid TLS result: %v", err)
+	}
+
+	if err := ValidateNegotiatedCurve(result, ftls.X25519); err != nil {
 		t.Fatalf("Curve validation failed: %v", err)
 	}
 }

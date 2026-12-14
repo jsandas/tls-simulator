@@ -2,6 +2,7 @@ package simulator
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/mlkem"
 	"crypto/tls"
 	"errors"
@@ -21,11 +22,84 @@ func (e *netErrorMock) Error() string   { return "mock net error" }
 func (e *netErrorMock) Timeout() bool   { return e.timeout }
 func (e *netErrorMock) Temporary() bool { return false }
 
+func TestSendClientHelloReturnsPartialResponse(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer l.Close()
+
+	alertRecord := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+	serverDone := make(chan struct{})
+
+	go func() {
+		defer close(serverDone)
+		conn, acceptErr := l.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write(alertRecord)
+	}()
+
+	resp, err := sendClientHello(l.Addr().String(), []byte{0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00})
+	if err != nil {
+		t.Fatalf("expected partial response to be returned: %v", err)
+	}
+	if string(resp) != string(alertRecord) {
+		t.Fatalf("unexpected partial response: got %x, want %x", resp, alertRecord)
+	}
+	<-serverDone
+}
+
+func TestSendClientHelloRejectsPartialResponseOnConnectionReset(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer l.Close()
+
+	alertRecord := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+	serverDone := make(chan struct{})
+
+	go func() {
+		defer close(serverDone)
+		conn, acceptErr := l.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+
+		buf := make([]byte, 4096)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write(alertRecord)
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			_ = tcpConn.SetLinger(0)
+		}
+	}()
+
+	_, err = sendClientHello(l.Addr().String(), []byte{0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00})
+	if err == nil {
+		t.Fatal("expected read error when peer resets connection after partial response")
+	}
+	<-serverDone
+}
+
 func TestPerformTLSHandshake(t *testing.T) {
 	t.Run("invalid server address format", func(t *testing.T) {
 		_, err := PerformTLSHandshake(tls.VersionTLS12, nil, nil, "invalid-address-no-port")
 		if err == nil {
 			t.Fatal("expected error for invalid server address, got nil")
+		}
+	})
+
+	t.Run("build ClientHello error", func(t *testing.T) {
+		_, err := PerformTLSHandshake(tls.VersionTLS13, nil, []ftls.CurveID{ftls.DH2048}, "example.com:443")
+		if err == nil {
+			t.Fatal("expected error when ClientHello key shares cannot be built")
 		}
 	})
 
@@ -325,6 +399,13 @@ func TestBuildClientHello(t *testing.T) {
 			t.Errorf("expected TLS 1.3 default ciphers length %d, got %d",
 				len(ftls.DefaultCipherSuitesTLS13), len(ch.CipherSuites))
 		}
+
+		if len(ch.KeyShares) != 2 {
+			t.Fatalf("expected 2 default TLS 1.3 key shares, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.X25519MLKEM768 || ch.KeyShares[1].Group != ftls.X25519 {
+			t.Fatalf("unexpected default TLS 1.3 key share groups: %+v", ch.KeyShares)
+		}
 	})
 
 	t.Run("custom ciphers and curves", func(t *testing.T) {
@@ -363,6 +444,23 @@ func TestBuildClientHello(t *testing.T) {
 		}
 	})
 
+	t.Run("SecP384r1MLKEM1024 uses matching hybrid key share", func(t *testing.T) {
+		ch, err := buildClientHello(tls.VersionTLS13, nil, []ftls.CurveID{ftls.SecP384r1MLKEM1024}, "pqc.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+
+		if len(ch.KeyShares) != 1 {
+			t.Fatalf("expected exactly one key share, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.SecP384r1MLKEM1024 {
+			t.Fatalf("expected key share group %v, got %v", ftls.SecP384r1MLKEM1024, ch.KeyShares[0].Group)
+		}
+		if got, want := len(ch.KeyShares[0].Data), 97+mlkem.EncapsulationKeySize1024; got != want {
+			t.Fatalf("unexpected key share length: got %d, want %d", got, want)
+		}
+	})
+
 	t.Run("ClientHello includes ML-DSA signature schemes", func(t *testing.T) {
 		ch, err := buildClientHello(tls.VersionTLS13, nil, nil, "sig.test")
 		if err != nil {
@@ -385,6 +483,273 @@ func TestBuildClientHello(t *testing.T) {
 
 		if !hasMLDSA44 || !hasMLDSA65 || !hasMLDSA87 {
 			t.Fatalf("expected ML-DSA signature schemes in ClientHello, got %v", ch.SupportedSignatureAlgorithms)
+		}
+	})
+
+	t.Run("TLS 1.3 key shares use first PQC group plus X25519", func(t *testing.T) {
+		curves := []ftls.CurveID{
+			ftls.SecP384r1MLKEM1024,
+			ftls.MLKEM1024,
+			ftls.X25519,
+			ftls.CurveP256,
+		}
+
+		ch, err := buildClientHello(tls.VersionTLS13, nil, curves, "share.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+
+		if len(ch.KeyShares) != 2 {
+			t.Fatalf("expected 2 key shares, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.SecP384r1MLKEM1024 || ch.KeyShares[1].Group != ftls.X25519 {
+			t.Fatalf("unexpected key share groups: %+v", ch.KeyShares)
+		}
+	})
+
+	t.Run("TLS 1.3 key shares preserve offered-group order", func(t *testing.T) {
+		curves := []ftls.CurveID{
+			ftls.CurveP256,
+			ftls.X25519MLKEM768,
+			ftls.CurveP384,
+		}
+
+		ch, err := buildClientHello(tls.VersionTLS13, nil, curves, "share.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+		if len(ch.KeyShares) != 2 {
+			t.Fatalf("expected 2 key shares, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.CurveP256 || ch.KeyShares[1].Group != ftls.X25519MLKEM768 {
+			t.Fatalf("unexpected key share groups: %+v", ch.KeyShares)
+		}
+	})
+
+	t.Run("TLS 1.3 classical-only curves use first supported classical share", func(t *testing.T) {
+		curves := []ftls.CurveID{ftls.CurveP384, ftls.CurveP256}
+		ch, err := buildClientHello(tls.VersionTLS13, nil, curves, "share.test")
+		if err != nil {
+			t.Fatalf("unexpected error building ClientHello: %v", err)
+		}
+		if len(ch.KeyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(ch.KeyShares))
+		}
+		if ch.KeyShares[0].Group != ftls.CurveP384 {
+			t.Fatalf("expected CurveP384 key share, got %v", ch.KeyShares[0].Group)
+		}
+	})
+
+	t.Run("TLS 1.3 errors when no shareable group is offered", func(t *testing.T) {
+		_, err := buildClientHello(tls.VersionTLS13, nil, []ftls.CurveID{ftls.DH2048}, "share.test")
+		if err == nil {
+			t.Fatal("expected error when no TLS 1.3 key shares can be built")
+		}
+	})
+}
+
+func TestBuildKeyShares(t *testing.T) {
+	tests := []struct {
+		name  string
+		curve ftls.CurveID
+	}{
+		{name: "X25519", curve: ftls.X25519},
+		{name: "P256", curve: ftls.CurveP256},
+		{name: "P384", curve: ftls.CurveP384},
+		{name: "P521", curve: ftls.CurveP521},
+		{name: "X25519MLKEM768", curve: ftls.X25519MLKEM768},
+		{name: "SecP256r1MLKEM768", curve: ftls.SecP256r1MLKEM768},
+		{name: "SecP384r1MLKEM1024", curve: ftls.SecP384r1MLKEM1024},
+		{name: "MLKEM768", curve: ftls.MLKEM768},
+		{name: "MLKEM1024", curve: ftls.MLKEM1024},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keyShares, err := buildKeyShares([]ftls.CurveID{tt.curve})
+			if err != nil {
+				t.Fatalf("unexpected error for %s: %v", tt.name, err)
+			}
+			if len(keyShares) != 1 {
+				t.Fatalf("expected one key share, got %d", len(keyShares))
+			}
+			if keyShares[0].Group != tt.curve {
+				t.Fatalf("expected group %v, got %v", tt.curve, keyShares[0].Group)
+			}
+			if len(keyShares[0].Data) == 0 {
+				t.Fatal("expected non-empty key share data")
+			}
+		})
+	}
+
+	t.Run("X25519 share matches deterministic private key", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.X25519})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		privateKey, err := ecdh.X25519().NewPrivateKey(deterministicX25519PrivateKey)
+		if err != nil {
+			t.Fatalf("failed to derive deterministic private key: %v", err)
+		}
+		if got, want := keyShares[0].Data, privateKey.PublicKey().Bytes(); string(got) != string(want) {
+			t.Fatalf("X25519 share is inconsistent with deterministic private key")
+		}
+	})
+
+	t.Run("unsupported and unknown curves use no key share", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{0xffff})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if keyShares == nil {
+			t.Fatal("expected empty key share slice, got nil")
+		}
+		if len(keyShares) != 0 {
+			t.Fatalf("expected no key shares for unsupported curves, got %+v", keyShares)
+		}
+	})
+
+	t.Run("multiple curves preserve each key share", func(t *testing.T) {
+		curves := []ftls.CurveID{ftls.CurveP256, ftls.MLKEM1024}
+		keyShares, err := buildKeyShares(curves)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != len(curves) {
+			t.Fatalf("expected %d key shares, got %d", len(curves), len(keyShares))
+		}
+		for i, curve := range curves {
+			if keyShares[i].Group != curve {
+				t.Fatalf("key share %d: expected group %v, got %v", i, curve, keyShares[i].Group)
+			}
+		}
+	})
+
+	t.Run("duplicate groups are deduplicated", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{
+			ftls.CurveP256,
+			ftls.CurveP256,
+			ftls.MLKEM1024,
+			ftls.MLKEM1024,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 2 {
+			t.Fatalf("expected 2 deduplicated key shares, got %d", len(keyShares))
+		}
+		if keyShares[0].Group != ftls.CurveP256 || keyShares[1].Group != ftls.MLKEM1024 {
+			t.Fatalf("unexpected deduplicated key share order: %+v", keyShares)
+		}
+	})
+
+	t.Run("SecP256r1MLKEM768 component order and lengths", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.SecP256r1MLKEM768})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+
+		data := keyShares[0].Data
+		if got, want := len(data), 65+mlkem.EncapsulationKeySize768; got != want {
+			t.Fatalf("unexpected hybrid key share length: got %d, want %d", got, want)
+		}
+		if data[0] != 0x04 {
+			t.Fatalf("expected uncompressed P-256 point prefix 0x04, got 0x%02x", data[0])
+		}
+		if _, err := ecdh.P256().NewPublicKey(data[:65]); err != nil {
+			t.Fatalf("invalid P-256 hybrid component: %v", err)
+		}
+		if _, err := mlkem.NewEncapsulationKey768(data[65:]); err != nil {
+			t.Fatalf("invalid ML-KEM-768 hybrid component: %v", err)
+		}
+	})
+
+	t.Run("SecP384r1MLKEM1024 component order and lengths", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.SecP384r1MLKEM1024})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+
+		data := keyShares[0].Data
+		if got, want := len(data), 97+mlkem.EncapsulationKeySize1024; got != want {
+			t.Fatalf("unexpected hybrid key share length: got %d, want %d", got, want)
+		}
+		if data[0] != 0x04 {
+			t.Fatalf("expected uncompressed P-384 point prefix 0x04, got 0x%02x", data[0])
+		}
+		if _, err := ecdh.P384().NewPublicKey(data[:97]); err != nil {
+			t.Fatalf("invalid P-384 hybrid component: %v", err)
+		}
+		if _, err := mlkem.NewEncapsulationKey1024(data[97:]); err != nil {
+			t.Fatalf("invalid ML-KEM-1024 hybrid component: %v", err)
+		}
+	})
+
+	t.Run("X25519MLKEM768 component order and lengths", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.X25519MLKEM768})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+
+		data := keyShares[0].Data
+		if got, want := len(data), mlkem.EncapsulationKeySize768+32; got != want {
+			t.Fatalf("unexpected hybrid key share length: got %d, want %d", got, want)
+		}
+		if _, err := mlkem.NewEncapsulationKey768(data[:mlkem.EncapsulationKeySize768]); err != nil {
+			t.Fatalf("invalid ML-KEM-768 hybrid component: %v", err)
+		}
+		if _, err := ecdh.X25519().NewPublicKey(data[mlkem.EncapsulationKeySize768:]); err != nil {
+			t.Fatalf("invalid X25519 hybrid component: %v", err)
+		}
+	})
+
+	t.Run("MLKEM768 share length and component", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.MLKEM768})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+		if got, want := len(keyShares[0].Data), mlkem.EncapsulationKeySize768; got != want {
+			t.Fatalf("unexpected ML-KEM-768 key share length: got %d, want %d", got, want)
+		}
+		if _, err := mlkem.NewEncapsulationKey768(keyShares[0].Data); err != nil {
+			t.Fatalf("invalid ML-KEM-768 encapsulation key: %v", err)
+		}
+	})
+
+	t.Run("MLKEM1024 share length and component", func(t *testing.T) {
+		keyShares, err := buildKeyShares([]ftls.CurveID{ftls.MLKEM1024})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(keyShares) != 1 {
+			t.Fatalf("expected 1 key share, got %d", len(keyShares))
+		}
+		if got, want := len(keyShares[0].Data), mlkem.EncapsulationKeySize1024; got != want {
+			t.Fatalf("unexpected ML-KEM-1024 key share length: got %d, want %d", got, want)
+		}
+		if _, err := mlkem.NewEncapsulationKey1024(keyShares[0].Data); err != nil {
+			t.Fatalf("invalid ML-KEM-1024 encapsulation key: %v", err)
+		}
+	})
+
+	t.Run("unsupported ECDH curve errors", func(t *testing.T) {
+		if _, err := deterministicECDHKeyShare(ftls.CurveID(0xffff)); err == nil {
+			t.Fatal("expected error for unsupported ECDH curve")
+		}
+		if _, err := hybridKeyShare(ftls.X25519MLKEM768, ftls.CurveID(0xffff), nil, hybridOrderMLKEMFirst); err == nil {
+			t.Fatal("expected error for unsupported ECDH curve in hybridKeyShare")
 		}
 	})
 }
@@ -420,6 +785,56 @@ func TestCreateTLSRecord(t *testing.T) {
 			t.Fatal("expected error for oversized message, got nil")
 		}
 	})
+}
+
+func TestTLSAlertName(t *testing.T) {
+	tests := []struct {
+		description uint8
+		name        string
+	}{
+		{0, "close_notify"},
+		{10, "unexpected_message"},
+		{20, "bad_record_mac"},
+		{21, "decryption_failed"},
+		{22, "record_overflow"},
+		{30, "decompression_failure"},
+		{40, "handshake_failure"},
+		{41, "no_certificate"},
+		{42, "bad_certificate"},
+		{43, "unsupported_certificate"},
+		{44, "certificate_revoked"},
+		{45, "certificate_expired"},
+		{46, "certificate_unknown"},
+		{47, "illegal_parameter"},
+		{48, "unknown_ca"},
+		{49, "access_denied"},
+		{50, "decode_error"},
+		{51, "decrypt_error"},
+		{60, "export_restriction"},
+		{70, "protocol_version"},
+		{71, "insufficient_security"},
+		{80, "internal_error"},
+		{86, "inappropriate_fallback"},
+		{90, "user_canceled"},
+		{100, "no_renegotiation"},
+		{109, "missing_extension"},
+		{110, "unsupported_extension"},
+		{111, "certificate_unobtainable"},
+		{112, "unrecognized_name"},
+		{113, "bad_certificate_status_response"},
+		{114, "bad_certificate_hash_value"},
+		{115, "unknown_psk_identity"},
+		{116, "certificate_required"},
+		{120, "no_application_protocol"},
+		{121, "ech_required"},
+		{255, "unknown"},
+	}
+
+	for _, tt := range tests {
+		if got := tlsAlertName(tt.description); got != tt.name {
+			t.Errorf("tlsAlertName(%d) = %q, want %q", tt.description, got, tt.name)
+		}
+	}
 }
 
 func TestParseServerResponse(t *testing.T) {
@@ -516,6 +931,56 @@ func TestParseServerResponse(t *testing.T) {
 }
 
 func TestGetHandshakeMessages(t *testing.T) {
+	t.Run("TLS alert is reported", func(t *testing.T) {
+		data := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+
+		_, _, err := getHandshakeMessages(data)
+		if err == nil {
+			t.Fatal("expected TLS alert error")
+		}
+		if got, want := err.Error(), "TLS alert: illegal_parameter (0x2f)"; got != want {
+			t.Fatalf("unexpected alert error: got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("warning alert after ServerHello is ignored", func(t *testing.T) {
+		sh := &ftls.ServerHelloMsg{
+			Vers:             ftls.VersionTLS12,
+			SupportedVersion: ftls.VersionTLS13,
+			Random:           make([]byte, 32),
+			CipherSuite:      0x1301,
+		}
+		shBytes, err := sh.Marshal()
+		if err != nil {
+			t.Fatalf("failed to marshal ServerHello: %v", err)
+		}
+
+		serverHelloRecord, err := createTLSRecord(shBytes)
+		if err != nil {
+			t.Fatalf("failed to create ServerHello record: %v", err)
+		}
+		data := append(serverHelloRecord, 0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00)
+		serverHello, _, err := getHandshakeMessages(data)
+		if err != nil {
+			t.Fatalf("unexpected warning alert error: %v", err)
+		}
+		if serverHello == nil {
+			t.Fatal("expected ServerHello to be preserved")
+		}
+	})
+
+	t.Run("malformed TLS alert is reported", func(t *testing.T) {
+		data := []byte{0x15, 0x03, 0x03, 0x00, 0x01, 0x02}
+
+		_, _, err := getHandshakeMessages(data)
+		if err == nil {
+			t.Fatal("expected malformed TLS alert error")
+		}
+		if got, want := err.Error(), "TLS alert with malformed payload length 1"; got != want {
+			t.Fatalf("unexpected alert error: got %q, want %q", got, want)
+		}
+	})
+
 	t.Run("no handshake messages found", func(t *testing.T) {
 		// Non-handshake record type (0x15 = Alert)
 		data := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00}

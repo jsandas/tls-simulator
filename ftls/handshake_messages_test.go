@@ -3,6 +3,7 @@ package ftls
 import (
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -222,14 +223,31 @@ func TestServerHelloMsg(t *testing.T) {
 	}
 }
 
+func makeDHServerKeyExchange(primeBytes int) []byte {
+	dhP := make([]byte, primeBytes)
+	if len(dhP) > 0 {
+		dhP[0] = 0xff
+	}
+	dhYs := make([]byte, primeBytes)
+
+	out := make([]byte, 0, 2+primeBytes+4+2+primeBytes)
+	out = append(out, byte(primeBytes>>8), byte(primeBytes))
+	out = append(out, dhP...)
+	out = append(out, 0x00, 0x02, 0x00, 0x02) // dh_g length (2) and value (2)
+	out = append(out, byte(primeBytes>>8), byte(primeBytes))
+	out = append(out, dhYs...)
+	return out
+}
+
 func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 	tests := []struct {
-		name        string
-		key         []byte
-		wantType    string
-		wantSize    int
-		wantCurveID CurveID
-		wantErr     bool
+		name          string
+		key           []byte
+		wantType      string
+		wantSize      int
+		wantCurveID   CurveID
+		wantErr       bool
+		wantErrSubstr string
 	}{
 		{
 			name: "ECDHE X25519",
@@ -242,13 +260,13 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 				17, 18, 19, 20, 21, 22, 23, 24,
 				25, 26, 27, 28, 29, 30, 31, 32,
 			},
-			wantType:    "X25519",
+			wantType:    "x25519",
 			wantSize:    32,
 			wantCurveID: X25519,
 			wantErr:     false,
 		},
 		{
-			name: "ECDHE P-256",
+			name: "ECDHE P256",
 			key: []byte{
 				0x03,       // named curve
 				0x00, 0x17, // P-256 curve ID
@@ -258,13 +276,13 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 				17, 18, 19, 20, 21, 22, 23, 24,
 				25, 26, 27, 28, 29, 30, 31, 32,
 			},
-			wantType:    "P-256",
+			wantType:    "secp256r1",
 			wantSize:    32,
 			wantCurveID: CurveP256,
 			wantErr:     false,
 		},
 		{
-			name: "ECDHE P-384",
+			name: "ECDHE P384",
 			key: []byte{
 				0x03,       // named curve
 				0x00, 0x18, // P-384 curve ID
@@ -276,55 +294,89 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 				33, 34, 35, 36, 37, 38, 39, 40,
 				41, 42, 43, 44, 45, 46, 47, 48,
 			},
-			wantType:    "P-384",
+			wantType:    "secp384r1",
 			wantSize:    48,
 			wantCurveID: CurveP384,
 			wantErr:     false,
 		},
 		{
-			name: "DH 2048-bit",
-			key: append(append(append([]byte{
-				0x01, 0x00, // dh_p length (256 bytes = 2048 bits) in correct format
-			}, make([]byte, 256)...), // dh_p value
-				0x00, 0x02, // dh_g length (2 bytes)
-				0x00, 0x02, // dh_g value
-			), append([]byte{
-				0x01, 0x00, // dh_Ys length (256 bytes)
-			}, make([]byte, 256)...)...), // dh_Ys value
-			wantType:    "DH-2048",
+			name:        "ECDHE P521",
+			key:         append([]byte{0x03, 0x00, 0x19, 0x42}, make([]byte, 66)...),
+			wantType:    "secp521r1",
+			wantSize:    66,
+			wantCurveID: CurveP521,
+			wantErr:     false,
+		},
+		{
+			name:        "DH 1024-bit",
+			key:         makeDHServerKeyExchange(128),
+			wantType:    "ffdhe1024",
+			wantSize:    128,
+			wantCurveID: DH1024,
+			wantErr:     false,
+		},
+		{
+			name:        "DH 2048-bit",
+			key:         makeDHServerKeyExchange(256),
+			wantType:    "ffdhe2048",
 			wantSize:    256,
 			wantCurveID: DH2048,
 			wantErr:     false,
 		},
 		{
-			name: "DH 3072-bit",
-			key: append(append(append([]byte{
-				0x01, 0x80, // dh_p length (384 bytes = 3072 bits) in correct format
-			}, make([]byte, 384)...), // dh_p value
-				0x00, 0x02, // dh_g length (2 bytes)
-				0x00, 0x02, // dh_g value
-			), append([]byte{
-				0x01, 0x80, // dh_Ys length (384 bytes)
-			}, make([]byte, 384)...)...), // dh_Ys value
-			wantType:    "DH-3072",
+			name:        "DH 3072-bit",
+			key:         makeDHServerKeyExchange(384),
+			wantType:    "ffdhe3072",
 			wantSize:    384,
 			wantCurveID: DH3072,
 			wantErr:     false,
 		},
 		{
-			name:    "Too short message",
-			key:     []byte{0x03, 0x00}, // incomplete message
-			wantErr: true,
+			name:        "DH 4096-bit",
+			key:         makeDHServerKeyExchange(512),
+			wantType:    "ffdhe4096",
+			wantSize:    512,
+			wantCurveID: DH4096,
+			wantErr:     false,
+		},
+		{
+			name:        "DH 6144-bit",
+			key:         makeDHServerKeyExchange(768),
+			wantType:    "ffdhe6144",
+			wantSize:    768,
+			wantCurveID: DH6144,
+			wantErr:     false,
+		},
+		{
+			name:        "DH 8192-bit",
+			key:         makeDHServerKeyExchange(1024),
+			wantType:    "ffdhe8192",
+			wantSize:    1024,
+			wantCurveID: DH8192,
+			wantErr:     false,
+		},
+		{
+			name:          "Too short message",
+			key:           []byte{0x03, 0x00}, // incomplete message
+			wantErr:       true,
+			wantErrSubstr: "too short",
 		},
 		{
 			name: "Unknown curve",
 			key: []byte{
 				0x03,       // named curve
 				0xFF, 0xFF, // unknown curve ID
-				0x20,       // public key length
+				0x04,       // public key length
 				1, 2, 3, 4, // some data
 			},
-			wantErr: true,
+			wantErr:       true,
+			wantErrSubstr: "unknown curve (0xffff)",
+		},
+		{
+			name:          "Unknown curve with zero high byte and short payload",
+			key:           []byte{0x03, 0x00, 0x15, 0x04, 1, 2, 3, 4},
+			wantErr:       true,
+			wantErrSubstr: "unknown curve (0x0015)",
 		},
 		{
 			name: "Invalid public key length",
@@ -334,7 +386,20 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 				0xFF, // invalid length
 				1, 2, // insufficient data
 			},
-			wantErr: true,
+			wantErr:       true,
+			wantErrSubstr: "invalid public key length",
+		},
+		{
+			name:          "DH unsupported prime size",
+			key:           makeDHServerKeyExchange(64),
+			wantErr:       true,
+			wantErrSubstr: "DH-512",
+		},
+		{
+			name:          "Unknown key exchange type",
+			key:           []byte{0x00, 0x00, 0x01, 0x02, 0x03, 0x04},
+			wantErr:       true,
+			wantErrSubstr: "unknown key exchange type",
 		},
 	}
 
@@ -347,6 +412,10 @@ func TestServerKeyExchangeMsgGetKey(t *testing.T) {
 			if tt.wantErr {
 				if err == nil {
 					t.Error("GetKey() expected error but got nil")
+					return
+				}
+				if tt.wantErrSubstr != "" && !strings.Contains(err.Error(), tt.wantErrSubstr) {
+					t.Errorf("GetKey() error = %q, want substring %q", err.Error(), tt.wantErrSubstr)
 				}
 
 				return

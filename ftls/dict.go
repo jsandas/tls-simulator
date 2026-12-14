@@ -1,5 +1,7 @@
 package ftls
 
+// CipherToName maps TLS cipher suite constants to their string representations.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-4
 var CipherToName = map[uint16]string{
 	TLS_AES_256_GCM_SHA384:                            "TLS_AES_256_GCM_SHA384",
 	TLS_AES_128_GCM_SHA256:                            "TLS_AES_128_GCM_SHA256",
@@ -164,39 +166,83 @@ var CipherToName = map[uint16]string{
 	TLS_GOSTR341001_WITH_28147_CNT_IMIT:               "TLS_GOSTR341001_WITH_28147_CNT_IMIT",
 }
 
+// TLSAlertToName maps TLS alert description codes to their IANA names.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-6
+var TLSAlertToName = map[uint8]string{
+	0: "close_notify", 10: "unexpected_message", 20: "bad_record_mac",
+	21: "decryption_failed", // Deprecated
+	22: "record_overflow", 30: "decompression_failure", 40: "handshake_failure",
+	41: "no_certificate", // Deprecated
+	42: "bad_certificate", 43: "unsupported_certificate", 44: "certificate_revoked",
+	45: "certificate_expired", 46: "certificate_unknown", 47: "illegal_parameter",
+	48: "unknown_ca", 49: "access_denied", 50: "decode_error", 51: "decrypt_error",
+	60: "export_restriction", // Deprecated
+	70: "protocol_version", 71: "insufficient_security", 80: "internal_error",
+	86: "inappropriate_fallback", 90: "user_canceled", 100: "no_renegotiation",
+	109: "missing_extension", 110: "unsupported_extension", 111: "certificate_unobtainable",
+	112: "unrecognized_name", 113: "bad_certificate_status_response",
+	114: "bad_certificate_hash_value", 115: "unknown_psk_identity",
+	116: "certificate_required", 120: "no_application_protocol", 121: "ech_required",
+}
+
+// DefaultCurves lists default supported groups for TLS <=1.2, based on groups
+// marked Recommended=Y in the IANA TLS Supported Groups registry.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-8
 var DefaultCurves = []CurveID{
-	X25519MLKEM768,
 	X25519,
 	CurveP521,
 	CurveP384,
-	CurveP256}
+	CurveP256,
+}
 
+// DefaultCurvesTLS13 lists default supported groups for TLS 1.3, based on
+// groups marked Recommended=Y in the IANA TLS Supported Groups registry.
+// CurveP521 is omitted here to keep TLS 1.3 ClientHello key_share payloads
+// smaller while still advertising modern classical and hybrid choices.
+// https://www.iana.org/assignments/tls-parameters#tls-parameters-8
+var DefaultCurvesTLS13 = []CurveID{
+	X25519MLKEM768,
+	X25519,
+	CurveP384,
+	CurveP256,
+}
+
+// IANA TLS supported-group names.
+// https://www.iana.org/assignments/tls-parameters
 const (
-	curveX25519         = "X25519"
-	curveP256           = "P-256"
-	curveP384           = "P-384"
-	curveP521           = "P-521"
-	curveDH1024         = "DH-1024"
-	curveDH2048         = "DH-2048"
-	curveDH3072         = "DH-3072"
-	curveDH4096         = "DH-4096"
-	curveDH6144         = "DH-6144"
-	curveDH8192         = "DH-8192"
-	curveX25519MLKEM768 = "X25519-ML-KEM-768"
+	curveNameX25519             = "x25519"
+	curveNameP256               = "secp256r1"
+	curveNameP384               = "secp384r1"
+	curveNameP521               = "secp521r1"
+	curveNameDH1024             = "ffdhe1024"
+	curveNameDH2048             = "ffdhe2048"
+	curveNameDH3072             = "ffdhe3072"
+	curveNameDH4096             = "ffdhe4096"
+	curveNameDH6144             = "ffdhe6144"
+	curveNameDH8192             = "ffdhe8192"
+	curveNameX25519MLKEM768     = "X25519MLKEM768"
+	curveNameSecP256r1MLKEM768  = "SecP256r1MLKEM768"
+	curveNameSecP384r1MLKEM1024 = "SecP384r1MLKEM1024"
+	curveNameMLKEM768           = "MLKEM768"
+	curveNameMLKEM1024          = "MLKEM1024"
 )
 
 var CurveIDToName = map[CurveID]string{
-	X25519:         curveX25519,
-	CurveP256:      curveP256,
-	CurveP384:      curveP384,
-	CurveP521:      curveP521,
-	DH1024:         curveDH1024,
-	DH2048:         curveDH2048,
-	DH3072:         curveDH3072,
-	DH4096:         curveDH4096,
-	DH6144:         curveDH6144,
-	DH8192:         curveDH8192,
-	X25519MLKEM768: curveX25519MLKEM768,
+	X25519:             curveNameX25519,
+	CurveP256:          curveNameP256,
+	CurveP384:          curveNameP384,
+	CurveP521:          curveNameP521,
+	DH1024:             curveNameDH1024, // Legacy local label; not an IANA-registered supported group codepoint.
+	DH2048:             curveNameDH2048,
+	DH3072:             curveNameDH3072,
+	DH4096:             curveNameDH4096,
+	DH6144:             curveNameDH6144,
+	DH8192:             curveNameDH8192,
+	X25519MLKEM768:     curveNameX25519MLKEM768,
+	SecP256r1MLKEM768:  curveNameSecP256r1MLKEM768,
+	SecP384r1MLKEM1024: curveNameSecP384r1MLKEM1024,
+	MLKEM768:           curveNameMLKEM768,
+	MLKEM1024:          curveNameMLKEM1024,
 }
 
 var ProtocolToName = map[int]string{
