@@ -96,6 +96,13 @@ func TestPerformTLSHandshake(t *testing.T) {
 		}
 	})
 
+	t.Run("build ClientHello error", func(t *testing.T) {
+		_, err := PerformTLSHandshake(tls.VersionTLS13, nil, []ftls.CurveID{ftls.DH2048}, "example.com:443")
+		if err == nil {
+			t.Fatal("expected error when ClientHello key shares cannot be built")
+		}
+	})
+
 	t.Run("connection refused", func(t *testing.T) {
 		// Listen and immediately close to get a free port that is guaranteed not accepting connections
 		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
@@ -734,6 +741,15 @@ func TestBuildKeyShares(t *testing.T) {
 		}
 		if _, err := mlkem.NewEncapsulationKey1024(keyShares[0].Data); err != nil {
 			t.Fatalf("invalid ML-KEM-1024 encapsulation key: %v", err)
+		}
+	})
+
+	t.Run("unsupported ECDH curve errors", func(t *testing.T) {
+		if _, err := deterministicECDHKeyShare(ftls.CurveID(0xffff)); err == nil {
+			t.Fatal("expected error for unsupported ECDH curve")
+		}
+		if _, err := hybridKeyShare(ftls.X25519MLKEM768, ftls.CurveID(0xffff), nil, hybridOrderMLKEMFirst); err == nil {
+			t.Fatal("expected error for unsupported ECDH curve in hybridKeyShare")
 		}
 	})
 }

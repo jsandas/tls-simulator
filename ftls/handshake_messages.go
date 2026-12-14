@@ -977,7 +977,12 @@ func (m *ServerKeyExchangeMsg) GetKey() error {
 			m.KeyType, m.KeySize, m.CurveID = curveNameP521, 66, curveID
 			return nil
 		default:
-			return fmt.Errorf("unknown curve (0x%04x)", curveID)
+			// A 6144-bit DH ServerKeyExchange starts with dh_p length 0x0300 (768),
+			// whose first byte collides with ECCurveType named_curve (0x03).
+			// Fall through to DH parsing when the payload carries a 768-byte dh_p.
+			if key[1] != 0 || 768+2 > len(key) {
+				return fmt.Errorf("unknown curve (0x%04x)", curveID)
+			}
 		}
 	}
 
