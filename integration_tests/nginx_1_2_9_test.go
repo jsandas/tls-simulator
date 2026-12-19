@@ -118,6 +118,12 @@ func TestNginx129_TLS10_To_TLS12(t *testing.T) {
 			)
 		})
 	}
+
+	t.Run("SSL 2.0 rejected", func(t *testing.T) {
+		if _, err := simulator.PerformSSLv2Handshake(nil, Nginx129_TLS10_TLS12_Addr); err == nil {
+			t.Fatal("expected SSL 2.0 handshake to fail on Nginx 1.2.9 tls10-tls12")
+		}
+	})
 }
 
 // TestNginx129_SSLv2_To_TLS12 tests Nginx 1.2.9 (OpenSSL 1.0.1f) configured for SSLv2–TLS 1.2 (port 5443).
@@ -189,4 +195,33 @@ func TestNginx129_SSLv2_To_TLS12(t *testing.T) {
 			)
 		})
 	}
+
+	t.Run("SSL 2.0", func(t *testing.T) {
+		result, err := simulator.PerformSSLv2Handshake(nil, Nginx129_SSLv2_TLS12_Addr)
+		if err != nil {
+			t.Fatalf("SSL 2.0 handshake failed on Nginx 1.2.9 sslv2-tls12: %v", err)
+		}
+
+		if result.Protocol != ftls.VersionSSL20 {
+			t.Fatalf("expected protocol 0x%04x, got 0x%04x", ftls.VersionSSL20, result.Protocol)
+		}
+
+		if result.ServerHello == nil {
+			t.Fatal("SSL 2.0 ServerHello is nil")
+		}
+
+		if len(result.Ciphers) == 0 {
+			t.Fatal("expected at least one SSL 2.0 cipher suite")
+		}
+
+		names := make([]string, 0, len(result.Ciphers))
+		for _, cipher := range result.Ciphers {
+			names = append(names, GetSSLv2CipherName(cipher))
+		}
+
+		t.Logf("Nginx 1.2.9 SSLv2-TLS1.2 container [SSL 2.0] handshake successful: Protocol=%s Ciphers=%v",
+			GetProtocolName(result.Protocol),
+			names,
+		)
+	})
 }

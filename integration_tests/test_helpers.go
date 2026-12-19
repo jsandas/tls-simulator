@@ -144,6 +144,15 @@ func GetCipherName(cipher uint16) string {
 	return fmt.Sprintf("0x%04x", cipher)
 }
 
+// GetSSLv2CipherName returns a human-readable name for a 24-bit SSLv2 cipher spec.
+func GetSSLv2CipherName(cipher uint32) string {
+	if name, exists := ftls.SSLv2CipherToName[cipher]; exists {
+		return name
+	}
+
+	return fmt.Sprintf("0x%06x", cipher)
+}
+
 // GetCurveName returns a human-readable name for a curve ID.
 func GetCurveName(curve ftls.CurveID) string {
 	if name, exists := ftls.CurveIDToName[curve]; exists {

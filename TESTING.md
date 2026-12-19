@@ -15,7 +15,9 @@ This document describes how to run the unit and integration tests for the TLS Si
 Unit tests reside within their respective packages:
 
 - **Simulator Unit Tests** (`simulator/simulator_test.go`): Tests handshake orchestration (`PerformTLSHandshake`), ClientHello formatting, record construction, response parsing, message extraction, and network timeout handling.
+- **Simulator SSLv2 Unit Tests** (`simulator/sslv2_test.go`): Tests SSLv2 record framing/parsing and `PerformSSLv2Handshake` against mock TCP servers and `httptest.NewTLSServer`.
 - **FTLS Message Tests** (`ftls/handshake_messages_test.go`): Tests marshaling and unmarshaling of TLS handshake messages (`ClientHello`, `ServerHello`, `Finished`, `ServerKeyExchange`), including extension-heavy and malformed-message cases.
+- **FTLS SSLv2 Message Tests** (`ftls/sslv2_test.go`): Tests marshaling of `SSLv2ClientHelloMsg` and unmarshaling of `SSLv2ServerHelloMsg`, including SSLv2 `ERROR` responses and malformed/truncated inputs.
 
 ### Integration Tests
 
@@ -24,7 +26,7 @@ The integration tests reside in the `integration_tests/` directory:
 - **Setup & Teardown** (`setup_test.go`): Manages starting and stopping docker compose containers and waiting for service health
 - **Nginx 1.30.0 Tests** (`nginx_1_30_0_test.go`): Tests TLS 1.3/1.2 negotiation, ciphers, curves, version constraints, and dedicated PQC group scenarios across Nginx 1.30.0 containers
   - Dedicated PQC tests cover `X25519MLKEM768` and `SecP384r1MLKEM1024` as the only offered key exchange group.
-- **Nginx 1.2.9 Tests** (`nginx_1_2_9_test.go`): Tests legacy TLS 1.0–1.2 and SSLv2 configurations on Nginx 1.2.9 with OpenSSL 1.0.1f
+- **Nginx 1.2.9 Tests** (`nginx_1_2_9_test.go`): Tests legacy SSL 2.0, SSL 3.0, and TLS 1.0–1.2 configurations on Nginx 1.2.9 with OpenSSL 1.0.1f, verifying SSL 2.0 support via `PerformSSLv2Handshake` on `nginx_1.2.9_sslv2-tls12` (port 5443) and SSL 2.0 rejection on `nginx_1.2.9_tls10-tls12` (port 4443), alongside SSL 3.0 and TLS 1.0–1.2 via `PerformTLSHandshake`
 - **Postfix STARTTLS Tests** (`postfix_test.go`): Tests SMTP STARTTLS negotiation on ports 25 and 587
 - **MariaDB TLS Tests** (`mariadb_test.go`): Tests MySQL/MariaDB TLS connection on port 3306
 - **Test Helpers** (`test_helpers.go` in root package `simulator`): Utility functions for test validation and string formatting
@@ -88,6 +90,38 @@ Tests helper function checking `net.Error.Timeout()`.
 - **`net error with timeout false`**: Confirms `isTimeoutError` returns `false` for a mock `net.Error` with `Timeout() == false`.
 - **`standard non-net error`**: Confirms `isTimeoutError` returns `false` for standard Go `error` objects.
 
+## Simulator SSLv2 Unit Tests (`simulator/sslv2_test.go`)
+
+SSLv2 probing is tested through `PerformSSLv2Handshake` rather than `PerformTLSHandshake` because SSLv2 uses 2-byte high-bit-set record framing, 24-bit (`uint32`) cipher specs returned as a list in `SERVER-HELLO`, and has no curves or TLS extensions (while still sharing the underlying `sendClientHello` transport).
+
+### `TestCreateSSLv2Record`
+
+Tests wrapping raw SSLv2 handshake bytes in a 2-byte length header (`0x8000 | length`).
+
+- **`valid payload`**: Validates the 2-byte header and payload bytes.
+- **`empty payload`**: Confirms an error is returned for an empty handshake message.
+- **`oversized payload`**: Confirms an error is returned when length exceeds `0x7fff` bytes.
+
+### `TestParseSSLv2Record`
+
+Tests validating and stripping 2-byte SSLv2 record headers.
+
+- **`valid 2-byte record`**: Extracts the payload when the high bit is set and length matches.
+- **`TLS alert record`**: Decodes a TLS alert record received in place of an SSLv2 response and reports the alert name (`protocol_version`).
+- **`non-SSLv2 header`**: Rejects records whose high bit is not set.
+- **`empty and truncated`**: Rejects `nil`, 1-byte, zero-length, and truncated records.
+
+### `TestPerformSSLv2Handshake`
+
+Main entrypoint test for `PerformSSLv2Handshake`.
+
+- **`invalid server address format`**: Verifies error returned when the target address is missing a port.
+- **`connection refused`**: Validates error handling when dialing a closed local port.
+- **`server supports SSLv2`**: Uses a mock TCP server returning a captured SSLv2 `SERVER-HELLO` record and verifies `Protocol == ftls.VersionSSL20`, non-nil `ServerHello`, and the exact 7 advertised 24-bit cipher specs.
+- **`server returns zero cipher specs`**: Confirms an error is returned when `SERVER-HELLO` advertises no cipher specs.
+- **`server returns TLS protocol_version alert`**: Verifies that a TLS `protocol_version` alert is surfaced with its alert name.
+- **`server does not support SSLv2`**: Verifies clean error handling against `httptest.NewTLSServer`.
+
 ## FTLS Package Unit Tests (`ftls/handshake_messages_test.go`)
 
 ### `TestFinishedMsg`
@@ -140,6 +174,28 @@ Tests key extraction and wire-format processing for `ServerKeyExchange`.
 - **Finite-field DH parsing**: Known DH modulus sizes (e.g., 2048/3072) map to expected group labels.
 - **Error paths**: Unknown curve, invalid key lengths, and short messages.
 - **Marshal safeguards**: Verifies oversized key payloads are rejected.
+
+## FTLS SSLv2 Unit Tests (`ftls/sslv2_test.go`)
+
+### `TestSSLv2ClientHelloMarshal`
+
+Tests encoding `SSLv2ClientHelloMsg` with `cryptobyte.Builder`.
+
+- **`default cipher suites`**: Verifies exact wire bytes for `DefaultSSLv2CipherSuites` and a 16-byte challenge (defaulting `Vers` to `VersionSSL20`).
+- **`custom cipher suites and session ID`**: Verifies exact wire bytes with custom 24-bit ciphers and a non-empty `SessionID`.
+- **`validation errors`**: Confirms errors for empty cipher list, cipher exceeding 24 bits, challenge shorter than 16 bytes, and challenge longer than 32 bytes.
+
+### `TestSSLv2ServerHelloUnmarshal`
+
+Decodes a real captured OpenSSL SSLv2 `SERVER-HELLO` payload and asserts `Vers == VersionSSL20`, `SessionIDHit`, `CertificateType`, certificate length (`0x038f`), 16-byte `ConnectionID`, the exact 7 cipher specs, and presence of each cipher in `SSLv2CipherToName`.
+
+### `TestSSLv2ServerHelloUnmarshalError`
+
+Confirms SSLv2 `ERROR` messages (`TypeSSLv2Error`) return a descriptive error naming the code (for example, `no_cipher`).
+
+### `TestSSLv2ServerHelloUnmarshalMalformed`
+
+Verifies errors without panicking on `empty`, `wrong msg type`, `truncated error`, `truncated header`, `wrong version`, `cipher spec not multiple of 3`, `truncated cert`, `truncated ciphers`, `truncated connID`, and `trailing bytes`.
 
 ## Running Tests
 
@@ -194,6 +250,10 @@ go test -v ./ftls -run "Test(FinishedMsg|ServerHelloMsg|ServerHelloMarshalUnmars
 # Run FTLS unit tests with per-file coverage report
 go test -v -coverprofile=coverage.out ./ftls && go tool cover -func=coverage.out | grep handshake_messages.go
 
+# Run SSLv2 unit tests in ftls and simulator
+go test -v ./ftls -run "TestSSLv2"
+go test -v ./simulator -run "SSLv2"
+
 # Run all unit tests (exclude integration_tests, which requires -tags integration)
 go test -v $(go list ./... | grep -v "/integration_tests$")
 
@@ -222,7 +282,7 @@ Tests use containers defined in `integration_tests/docker-compose.yml`:
 
 Each test validates:
 
-- **Protocol Version**: Correct TLS version negotiation (`TLS 1.0`, `1.1`, `1.2`, `1.3`)
-- **Cipher Suite**: Proper cipher suite selection matching client capabilities
+- **Protocol Version**: Correct protocol version negotiation (`SSL 2.0`, `SSL 3.0`, `TLS 1.0`, `1.1`, `1.2`, `1.3`)
+- **Cipher Suite**: Proper cipher suite selection matching client capabilities (for SSL 2.0, `ftls.VersionSSL20` and a non-empty list of 24-bit cipher specs returned in `SERVER-HELLO`)
 - **Curve ID**: Valid elliptic curve negotiation (for ECDHE)
 - **ServerHello**: Valid server response parsing

@@ -14,7 +14,7 @@ test: quality test-integration
 
 # Run unit tests only
 test-unit:
-	@go test -v ./ftls/...
+	@go test -v ./...
 
 # Run integration tests (requires docker compose)
 test-integration:

@@ -246,9 +246,30 @@ var CurveIDToName = map[CurveID]string{
 }
 
 var ProtocolToName = map[int]string{
+	VersionSSL20: "SSL 2.0",
 	VersionSSL30: "SSL 3.0",
 	VersionTLS10: "TLS 1.0",
 	VersionTLS11: "TLS 1.1",
 	VersionTLS12: "TLS 1.2",
 	VersionTLS13: "TLS 1.3",
+}
+
+// SSLv2CipherToName maps 24-bit SSLv2 cipher spec constants to their string representations.
+var SSLv2CipherToName = map[uint32]string{
+	SSL2_RC4_128_WITH_MD5:              "SSL2_RC4_128_WITH_MD5",
+	SSL2_RC4_128_EXPORT40_WITH_MD5:     "SSL2_RC4_128_EXPORT40_WITH_MD5",
+	SSL2_RC2_128_CBC_WITH_MD5:          "SSL2_RC2_128_CBC_WITH_MD5",
+	SSL2_RC2_128_CBC_EXPORT40_WITH_MD5: "SSL2_RC2_128_CBC_EXPORT40_WITH_MD5",
+	SSL2_IDEA_128_CBC_WITH_MD5:         "SSL2_IDEA_128_CBC_WITH_MD5",
+	SSL2_DES_64_CBC_WITH_MD5:           "SSL2_DES_64_CBC_WITH_MD5",
+	SSL2_DES_192_EDE3_CBC_WITH_MD5:     "SSL2_DES_192_EDE3_CBC_WITH_MD5",
+	SSL2_RC4_64_WITH_MD5:               "SSL2_RC4_64_WITH_MD5",
+}
+
+// SSLv2ErrorToName maps SSLv2 error codes to their string representations.
+var SSLv2ErrorToName = map[uint16]string{
+	SSLv2ErrorNoCipher:                   "no_cipher",
+	SSLv2ErrorNoCertificate:              "no_certificate",
+	SSLv2ErrorBadCertificate:             "bad_certificate",
+	SSLv2ErrorUnsupportedCertificateType: "unsupported_certificate_type",
 }
