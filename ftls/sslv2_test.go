@@ -2,7 +2,9 @@ package ftls
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -53,7 +55,7 @@ func TestSSLv2ClientHelloMarshal(t *testing.T) {
 	})
 
 	t.Run("custom cipher suites and session ID", func(t *testing.T) {
-		sessionID := []byte{0xaa, 0xbb, 0xcc, 0xdd}
+		sessionID := bytes.Repeat([]byte{0xaa}, 16)
 		msg := &SSLv2ClientHelloMsg{
 			Vers:         VersionSSL20,
 			CipherSuites: []uint32{SSL2_RC4_128_WITH_MD5, SSL2_DES_192_EDE3_CBC_WITH_MD5},
@@ -70,11 +72,11 @@ func TestSSLv2ClientHelloMarshal(t *testing.T) {
 			"01" +
 				"0002" +
 				"0006" +
-				"0004" +
+				"0010" +
 				"0010" +
 				"010080" +
 				"0700c0" +
-				"aabbccdd" +
+				"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
 				"2922beb35a018b04fe5f8003a013ebc4",
 		)
 		if err != nil {
@@ -88,31 +90,46 @@ func TestSSLv2ClientHelloMarshal(t *testing.T) {
 
 	t.Run("validation errors", func(t *testing.T) {
 		cases := []struct {
-			name string
-			msg  SSLv2ClientHelloMsg
+			name    string
+			msg     SSLv2ClientHelloMsg
+			wantErr string
 		}{
 			{
-				name: "empty ciphers",
-				msg:  SSLv2ClientHelloMsg{Challenge: challenge},
+				name:    "empty ciphers",
+				msg:     SSLv2ClientHelloMsg{Challenge: challenge},
+				wantErr: "at least one cipher suite",
 			},
 			{
-				name: "cipher exceeds 24 bits",
-				msg:  SSLv2ClientHelloMsg{CipherSuites: []uint32{0x01000000}, Challenge: challenge},
+				name:    "cipher exceeds 24 bits",
+				msg:     SSLv2ClientHelloMsg{CipherSuites: []uint32{0x01000000}, Challenge: challenge},
+				wantErr: "invalid 24-bit SSLv2 cipher spec",
 			},
 			{
-				name: "challenge too short",
-				msg:  SSLv2ClientHelloMsg{CipherSuites: []uint32{SSL2_RC4_128_WITH_MD5}, Challenge: make([]byte, 15)},
+				name: "session ID not 0 or 16 bytes",
+				msg: SSLv2ClientHelloMsg{
+					CipherSuites: []uint32{SSL2_RC4_128_WITH_MD5},
+					SessionID:    []byte{0xaa, 0xbb, 0xcc, 0xdd},
+					Challenge:    challenge,
+				},
+				wantErr: "invalid SSLv2 session ID length 4",
 			},
 			{
-				name: "challenge too long",
-				msg:  SSLv2ClientHelloMsg{CipherSuites: []uint32{SSL2_RC4_128_WITH_MD5}, Challenge: make([]byte, 33)},
+				name:    "challenge too short",
+				msg:     SSLv2ClientHelloMsg{CipherSuites: []uint32{SSL2_RC4_128_WITH_MD5}, Challenge: make([]byte, 15)},
+				wantErr: "invalid SSLv2 challenge length 15",
+			},
+			{
+				name:    "challenge too long",
+				msg:     SSLv2ClientHelloMsg{CipherSuites: []uint32{SSL2_RC4_128_WITH_MD5}, Challenge: make([]byte, 33)},
+				wantErr: "invalid SSLv2 challenge length 33",
 			},
 		}
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				if _, err := tc.msg.Marshal(); err == nil {
-					t.Fatalf("expected error for %s, got nil", tc.name)
+				_, err := tc.msg.Marshal()
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Marshal() error = %v, want error containing %q", err, tc.wantErr)
 				}
 			})
 		}
@@ -171,41 +188,149 @@ func TestSSLv2ServerHelloUnmarshal(t *testing.T) {
 	}
 }
 
-func TestSSLv2ServerHelloUnmarshalError(t *testing.T) {
+// buildTestSSLv2ServerHello encodes a SERVER-HELLO payload whose length fields match the supplied data.
+func buildTestSSLv2ServerHello(hit, certType uint8, vers uint16, cert, cipherSpecs, connID []byte) []byte {
+	b := []byte{TypeSSLv2ServerHello, hit, certType}
+	b = binary.BigEndian.AppendUint16(b, vers)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(cert)))
+	b = binary.BigEndian.AppendUint16(b, uint16(len(cipherSpecs)))
+	b = binary.BigEndian.AppendUint16(b, uint16(len(connID)))
+	b = append(b, cert...)
+	b = append(b, cipherSpecs...)
+
+	return append(b, connID...)
+}
+
+func TestSSLv2ServerHelloUnmarshalSessionIDHit(t *testing.T) {
+	// On a session-id hit the certificate type, certificate, and cipher specs are empty.
+	raw := buildTestSSLv2ServerHello(1, 0, VersionSSL20, nil, nil, make([]byte, 16))
+
 	var sh SSLv2ServerHelloMsg
-	err := sh.Unmarshal([]byte{TypeSSLv2Error, 0x00, 0x01})
-	if err == nil {
-		t.Fatal("expected error for SSLv2 ERROR message, got nil")
+	if err := sh.Unmarshal(raw); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), "no_cipher") {
-		t.Fatalf("expected error to mention no_cipher, got: %v", err)
+	if sh.SessionIDHit != 1 || len(sh.CipherSuites) != 0 {
+		t.Fatalf("SessionIDHit = %d, CipherSuites = %x; want 1 and none", sh.SessionIDHit, sh.CipherSuites)
 	}
 }
 
-func TestSSLv2ServerHelloUnmarshalMalformed(t *testing.T) {
+func TestSSLv2ServerHelloUnmarshalError(t *testing.T) {
 	cases := []struct {
-		name string
-		data []byte
+		name     string
+		code     uint16
+		wantText string
 	}{
-		{name: "empty", data: nil},
-		{name: "wrong msg type", data: []byte{0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
-		{name: "truncated error", data: []byte{TypeSSLv2Error, 0x00}},
-		{name: "truncated header", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02}},
-		{name: "wrong version", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
-		{name: "cipher spec not multiple of 3", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x01, 0x00, 0x80, 0x00}},
-		{name: "truncated cert", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb}},
-		{name: "truncated ciphers", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00}},
-		{name: "truncated connID", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x01, 0x02}},
-		{name: "trailing bytes", data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00, 0x80, 0xff}},
+		{name: "known code", code: SSLv2ErrorNoCipher, wantText: "SSLv2 error: no_cipher (0x0001)"},
+		{name: "unknown code", code: 0x00ff, wantText: "SSLv2 error: unknown (0x00ff)"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var sh SSLv2ServerHelloMsg
-			if err := sh.Unmarshal(tc.data); err == nil {
-				t.Fatalf("expected error for %s, got nil", tc.name)
+
+			data := binary.BigEndian.AppendUint16([]byte{TypeSSLv2Error}, tc.code)
+
+			err := sh.Unmarshal(data)
+
+			var sslErr *SSLv2Error
+			if !errors.As(err, &sslErr) {
+				t.Fatalf("Unmarshal() error = %v, want *SSLv2Error", err)
+			}
+
+			if sslErr.Code != tc.code {
+				t.Errorf("Code = 0x%04x, want 0x%04x", sslErr.Code, tc.code)
+			}
+
+			if err.Error() != tc.wantText {
+				t.Errorf("Error() = %q, want %q", err.Error(), tc.wantText)
 			}
 		})
 	}
+}
+
+func TestSSLv2ServerHelloUnmarshalMalformed(t *testing.T) {
+	cipher := []byte{0x01, 0x00, 0x80}
+	connID := make([]byte, 16)
+	valid := buildTestSSLv2ServerHello(0, SSLv2CertTypeX509, VersionSSL20, nil, cipher, connID)
+
+	cases := []struct {
+		name    string
+		data    []byte
+		wantErr string
+	}{
+		{name: "empty", data: nil, wantErr: "missing message type"},
+		{
+			name:    "wrong msg type",
+			data:    []byte{0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+			wantErr: "unexpected SSLv2 message type",
+		},
+		{name: "truncated error", data: []byte{TypeSSLv2Error, 0x00}, wantErr: "error message truncated"},
+		{name: "trailing error bytes", data: []byte{TypeSSLv2Error, 0x00, 0x01, 0xff}, wantErr: "unexpected trailing bytes"},
+		{
+			name:    "truncated header",
+			data:    []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02},
+			wantErr: "header truncated",
+		},
+		{
+			name:    "wrong version",
+			data:    buildTestSSLv2ServerHello(0, SSLv2CertTypeX509, VersionTLS12, nil, cipher, connID),
+			wantErr: "unexpected SSLv2 ServerHello version",
+		},
+		{
+			name: "cipher spec not multiple of 3",
+			data: []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00,
+				0x01, 0x00, 0x80, 0x00},
+			wantErr: "not a multiple of 3",
+		},
+		{
+			name:    "truncated cert",
+			data:    []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb},
+			wantErr: "payload truncated",
+		},
+		{
+			name:    "truncated ciphers",
+			data:    []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00},
+			wantErr: "payload truncated",
+		},
+		{
+			name:    "truncated connID",
+			data:    []byte{TypeSSLv2ServerHello, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x01, 0x02},
+			wantErr: "payload truncated",
+		},
+		{name: "trailing bytes", data: append(slices.Clone(valid), 0xff), wantErr: "unexpected trailing bytes"},
+		{
+			name:    "connID too short",
+			data:    buildTestSSLv2ServerHello(0, SSLv2CertTypeX509, VersionSSL20, nil, cipher, make([]byte, 15)),
+			wantErr: "invalid SSLv2 connection ID length 15",
+		},
+		{
+			name:    "connID too long",
+			data:    buildTestSSLv2ServerHello(0, SSLv2CertTypeX509, VersionSSL20, nil, cipher, make([]byte, 33)),
+			wantErr: "invalid SSLv2 connection ID length 33",
+		},
+		{
+			name:    "unsupported certificate type",
+			data:    buildTestSSLv2ServerHello(0, 2, VersionSSL20, nil, cipher, connID),
+			wantErr: "unsupported SSLv2 certificate type",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var sh SSLv2ServerHelloMsg
+
+			err := sh.Unmarshal(tc.data)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Unmarshal() error = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("valid baseline", func(t *testing.T) {
+		var sh SSLv2ServerHelloMsg
+		if err := sh.Unmarshal(valid); err != nil {
+			t.Fatalf("Unmarshal() of valid baseline failed: %v", err)
+		}
+	})
 }

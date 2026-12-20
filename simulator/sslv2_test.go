@@ -3,13 +3,17 @@ package simulator
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jsandas/tls-simulator/ftls"
 )
@@ -31,14 +35,16 @@ func TestCreateSSLv2Record(t *testing.T) {
 	})
 
 	t.Run("empty payload", func(t *testing.T) {
-		if _, err := createSSLv2Record(nil); err == nil {
-			t.Fatal("expected error for empty payload, got nil")
+		_, err := createSSLv2Record(nil)
+		if err == nil || !strings.Contains(err.Error(), "cannot be empty") {
+			t.Fatalf("createSSLv2Record(nil) error = %v, want error containing %q", err, "cannot be empty")
 		}
 	})
 
 	t.Run("oversized payload", func(t *testing.T) {
-		if _, err := createSSLv2Record(make([]byte, maxSSLv2RecordLength+1)); err == nil {
-			t.Fatal("expected error for oversized payload, got nil")
+		_, err := createSSLv2Record(make([]byte, maxSSLv2RecordLength+1))
+		if err == nil || !strings.Contains(err.Error(), "too large") {
+			t.Fatalf("createSSLv2Record(oversized) error = %v, want error containing %q", err, "too large")
 		}
 	})
 }
@@ -60,38 +66,51 @@ func TestParseSSLv2Record(t *testing.T) {
 	t.Run("TLS alert record", func(t *testing.T) {
 		alert := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46}
 		_, err := parseSSLv2Record(alert)
-		if err == nil {
-			t.Fatal("expected error for TLS alert, got nil")
+		if err == nil || !strings.Contains(err.Error(), "TLS alert: protocol_version") {
+			t.Fatalf("parseSSLv2Record(alert) error = %v, want error containing %q", err, "TLS alert: protocol_version")
 		}
+	})
 
-		if !strings.Contains(err.Error(), "TLS alert: protocol_version") {
-			t.Fatalf("unexpected error: %v", err)
+	t.Run("truncated TLS alert record", func(t *testing.T) {
+		alert := []byte{0x15, 0x03, 0x03, 0x00, 0x01, 0x02}
+		_, err := parseSSLv2Record(alert)
+		wantErr := "TLS alert received instead of SSLv2 ServerHello"
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("parseSSLv2Record(truncated alert) error = %v, want error containing %q", err, wantErr)
 		}
 	})
 
 	t.Run("non-SSLv2 header", func(t *testing.T) {
-		if _, err := parseSSLv2Record([]byte{0x16, 0x03, 0x01, 0x00, 0x02}); err == nil {
-			t.Fatal("expected error for non-SSLv2 header, got nil")
+		_, err := parseSSLv2Record([]byte{0x16, 0x03, 0x01, 0x00, 0x02})
+		if err == nil || !strings.Contains(err.Error(), "high bit not set") {
+			t.Fatalf("parseSSLv2Record(non-SSLv2) error = %v, want error containing %q", err, "high bit not set")
 		}
 	})
 
 	t.Run("empty and truncated", func(t *testing.T) {
-		cases := [][]byte{
-			nil,
-			{0x80},
-			{0x80, 0x00},
-			{0x80, 0x05, 0x04, 0x00},
+		cases := []struct {
+			name    string
+			data    []byte
+			wantErr string
+		}{
+			{name: "nil", data: nil, wantErr: "too short"},
+			{name: "single byte", data: []byte{0x80}, wantErr: "too short"},
+			{name: "zero length", data: []byte{0x80, 0x00}, wantErr: "record length: 0"},
+			{name: "truncated body", data: []byte{0x80, 0x05, 0x04, 0x00}, wantErr: "truncated"},
 		}
 
 		for _, tc := range cases {
-			if _, err := parseSSLv2Record(tc); err == nil {
-				t.Fatalf("expected error for %x, got nil", tc)
-			}
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := parseSSLv2Record(tc.data)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("parseSSLv2Record(%x) error = %v, want error containing %q", tc.data, err, tc.wantErr)
+				}
+			})
 		}
 	})
 }
 
-func startMockSSLv2Server(t *testing.T, response []byte) (string, func()) {
+func startMockSSLv2Server(t *testing.T, response []byte) (string, <-chan []byte, func()) {
 	t.Helper()
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -99,18 +118,44 @@ func startMockSSLv2Server(t *testing.T, response []byte) (string, func()) {
 		t.Fatalf("failed to listen: %v", err)
 	}
 
+	received := make(chan []byte, 1)
 	done := make(chan struct{})
+
 	go func() {
 		defer close(done)
+
 		conn, acceptErr := l.Accept()
 		if acceptErr != nil {
 			return
 		}
 		defer conn.Close()
 
-		buf := make([]byte, 4096)
-		_, _ = conn.Read(buf)
-		_, _ = conn.Write(response)
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+		header := make([]byte, sslv2HeaderLen)
+		if _, readErr := io.ReadFull(conn, header); readErr != nil {
+			return
+		}
+
+		record := header
+		if header[0]&0x80 != 0 {
+			bodyLen := int(binary.BigEndian.Uint16(header) &^ sslv2RecordHighBit)
+			record = make([]byte, sslv2HeaderLen+bodyLen)
+			copy(record, header)
+
+			if _, readErr := io.ReadFull(conn, record[sslv2HeaderLen:]); readErr != nil {
+				return
+			}
+		}
+
+		received <- record
+
+		if _, writeErr := conn.Write(response); writeErr != nil {
+			return
+		}
+
+		// Mirror a real SSLv2 server holding the connection open while waiting for CLIENT-MASTER-KEY.
+		_, _ = io.Copy(io.Discard, conn)
 	}()
 
 	cleanup := func() {
@@ -118,13 +163,14 @@ func startMockSSLv2Server(t *testing.T, response []byte) (string, func()) {
 		<-done
 	}
 
-	return l.Addr().String(), cleanup
+	return l.Addr().String(), received, cleanup
 }
 
 func TestPerformSSLv2Handshake(t *testing.T) {
 	t.Run("invalid server address format", func(t *testing.T) {
-		if _, err := PerformSSLv2Handshake(nil, "invalid-address-no-port"); err == nil {
-			t.Fatal("expected error for invalid server address, got nil")
+		_, err := PerformSSLv2Handshake(nil, "invalid-address-no-port")
+		if err == nil || !strings.Contains(err.Error(), "invalid server address") {
+			t.Fatalf("PerformSSLv2Handshake(invalid) error = %v, want error containing %q", err, "invalid server address")
 		}
 	})
 
@@ -137,8 +183,9 @@ func TestPerformSSLv2Handshake(t *testing.T) {
 		addr := l.Addr().String()
 		_ = l.Close()
 
-		if _, err := PerformSSLv2Handshake(nil, addr); err == nil {
-			t.Fatal("expected error for refused connection, got nil")
+		_, err = PerformSSLv2Handshake(nil, addr)
+		if err == nil || !strings.Contains(err.Error(), "connection failed") {
+			t.Fatalf("PerformSSLv2Handshake(refused) error = %v, want error containing %q", err, "connection failed")
 		}
 	})
 
@@ -148,12 +195,35 @@ func TestPerformSSLv2Handshake(t *testing.T) {
 			t.Fatalf("failed to decode fixture: %v", err)
 		}
 
-		addr, cleanup := startMockSSLv2Server(t, rawResp)
+		wantMsg, err := buildSSLv2ClientHello(nil).Marshal()
+		if err != nil {
+			t.Fatalf("failed to marshal expected ClientHello: %v", err)
+		}
+
+		wantRecord, err := createSSLv2Record(wantMsg)
+		if err != nil {
+			t.Fatalf("failed to create expected ClientHello record: %v", err)
+		}
+
+		addr, received, cleanup := startMockSSLv2Server(t, rawResp)
+
+		start := time.Now()
 		result, err := PerformSSLv2Handshake(nil, addr)
+		elapsed := time.Since(start)
+
 		cleanup()
 
 		if err != nil {
 			t.Fatalf("PerformSSLv2Handshake failed: %v", err)
+		}
+
+		if elapsed >= time.Second {
+			t.Fatalf("PerformSSLv2Handshake took %v; expected framed read to return before the 2s read deadline", elapsed)
+		}
+
+		gotRecord := <-received
+		if !bytes.Equal(gotRecord, wantRecord) {
+			t.Fatalf("unexpected ClientHello record sent:\ngot:  %x\nwant: %x", gotRecord, wantRecord)
 		}
 
 		if result.Protocol != ftls.VersionSSL20 {
@@ -162,6 +232,14 @@ func TestPerformSSLv2Handshake(t *testing.T) {
 
 		if result.ServerHello == nil {
 			t.Fatal("ServerHello is nil")
+		}
+
+		if result.ServerHello.CertificateType != ftls.SSLv2CertTypeX509 {
+			t.Errorf("CertificateType = %d, want %d", result.ServerHello.CertificateType, ftls.SSLv2CertTypeX509)
+		}
+
+		if len(result.ServerHello.ConnectionID) != 16 {
+			t.Errorf("len(ConnectionID) = %d, want 16", len(result.ServerHello.ConnectionID))
 		}
 
 		wantCiphers := []uint32{
@@ -178,39 +256,77 @@ func TestPerformSSLv2Handshake(t *testing.T) {
 		}
 	})
 
-	t.Run("server returns zero cipher specs", func(t *testing.T) {
-		// 2-byte header (0x800b = 11 bytes) + SSLv2 SERVER-HELLO with zero-length cert, ciphers, connID.
-		rawResp := []byte{
-			0x80, 0x0b,
-			ftls.TypeSSLv2ServerHello,
-			0x00, 0x01,
-			0x00, 0x02,
-			0x00, 0x00,
-			0x00, 0x00,
-			0x00, 0x00,
-		}
+	t.Run("server returns SSLv2 ERROR", func(t *testing.T) {
+		rawResp := []byte{0x80, 0x03, ftls.TypeSSLv2Error, 0x00, 0x01}
 
-		addr, cleanup := startMockSSLv2Server(t, rawResp)
+		addr, _, cleanup := startMockSSLv2Server(t, rawResp)
 		_, err := PerformSSLv2Handshake(nil, addr)
 		cleanup()
 
-		if err == nil {
-			t.Fatal("expected error for zero cipher specs, got nil")
+		var sslErr *ftls.SSLv2Error
+		if !errors.As(err, &sslErr) {
+			t.Fatalf("PerformSSLv2Handshake() error = %v, want *ftls.SSLv2Error", err)
+		}
+
+		if sslErr.Code != ftls.SSLv2ErrorNoCipher {
+			t.Fatalf("sslErr.Code = 0x%04x, want 0x%04x", sslErr.Code, ftls.SSLv2ErrorNoCipher)
+		}
+	})
+
+	t.Run("server returns session-id hit", func(t *testing.T) {
+		// 2-byte header (0x801b = 27 bytes) + SERVER-HELLO with SessionIDHit=1 and a 16-byte ConnectionID.
+		rawResp := []byte{
+			0x80, 0x1b,
+			ftls.TypeSSLv2ServerHello,
+			0x01, 0x00,
+			0x00, 0x02,
+			0x00, 0x00,
+			0x00, 0x00,
+			0x00, 0x10,
+		}
+		rawResp = append(rawResp, make([]byte, 16)...)
+
+		addr, _, cleanup := startMockSSLv2Server(t, rawResp)
+		_, err := PerformSSLv2Handshake(nil, addr)
+		cleanup()
+
+		wantErr := "unexpected SSLv2 session-id hit"
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("PerformSSLv2Handshake() error = %v, want error containing %q", err, wantErr)
+		}
+	})
+
+	t.Run("server returns zero cipher specs", func(t *testing.T) {
+		// 2-byte header (0x801b = 27 bytes) + SERVER-HELLO with zero-length cert/ciphers and a 16-byte ConnectionID.
+		rawResp := []byte{
+			0x80, 0x1b,
+			ftls.TypeSSLv2ServerHello,
+			0x00, ftls.SSLv2CertTypeX509,
+			0x00, 0x02,
+			0x00, 0x00,
+			0x00, 0x00,
+			0x00, 0x10,
+		}
+		rawResp = append(rawResp, make([]byte, 16)...)
+
+		addr, _, cleanup := startMockSSLv2Server(t, rawResp)
+		_, err := PerformSSLv2Handshake(nil, addr)
+		cleanup()
+
+		wantErr := "returned no cipher suites"
+		if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Fatalf("PerformSSLv2Handshake() error = %v, want error containing %q", err, wantErr)
 		}
 	})
 
 	t.Run("server returns TLS protocol_version alert", func(t *testing.T) {
 		alert := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46}
-		addr, cleanup := startMockSSLv2Server(t, alert)
+		addr, _, cleanup := startMockSSLv2Server(t, alert)
 		_, err := PerformSSLv2Handshake(nil, addr)
 		cleanup()
 
-		if err == nil {
-			t.Fatal("expected error for TLS alert, got nil")
-		}
-
-		if !strings.Contains(err.Error(), "TLS alert: protocol_version") {
-			t.Fatalf("unexpected error: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "TLS alert: protocol_version") {
+			t.Fatalf("PerformSSLv2Handshake(alert) error = %v, want error containing %q", err, "TLS alert: protocol_version")
 		}
 	})
 
@@ -221,8 +337,17 @@ func TestPerformSSLv2Handshake(t *testing.T) {
 		defer server.Close()
 
 		addr := strings.TrimPrefix(server.URL, "https://")
-		if _, err := PerformSSLv2Handshake(nil, addr); err == nil {
+		_, err := PerformSSLv2Handshake(nil, addr)
+		if err == nil {
 			t.Fatalf("expected error for non-SSLv2 server %s, got nil", addr)
+		}
+
+		if strings.Contains(err.Error(), "connection failed") {
+			t.Fatalf("unexpected connection failure against %s: %v", addr, err)
+		}
+
+		if !strings.Contains(err.Error(), "TLS alert:") {
+			t.Fatalf("PerformSSLv2Handshake(%s) error = %v, want error containing %q", addr, err, "TLS alert:")
 		}
 	})
 }
