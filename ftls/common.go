@@ -1,6 +1,7 @@
 package ftls
 
 const (
+	VersionSSL20 = 0x0002
 	VersionSSL30 = 0x0300
 	VersionTLS10 = 0x0301
 	VersionTLS11 = 0x0302

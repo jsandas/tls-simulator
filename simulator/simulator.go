@@ -422,7 +422,18 @@ func PerformTLSHandshake(protocolVer uint16, ciphers []uint16,
 	return parseServerResponse(serverHello, serverKeyExchange)
 }
 
+// responseReader reads a server's reply from conn after the ClientHello is written.
+type responseReader func(conn net.Conn) ([]byte, error)
+
+// sendClientHello writes clientHello to addr and reads the response until the
+// peer closes the connection or the read deadline expires.
 func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
+	return exchangeClientHello(addr, clientHello, readUntilIdle)
+}
+
+// exchangeClientHello dials addr, performs STARTTLS when required for the port,
+// writes clientHello, and returns the response produced by read.
+func exchangeClientHello(addr string, clientHello []byte, read responseReader) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -463,6 +474,12 @@ func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
 		return nil, fmt.Errorf("failed to set read deadline: %v", err)
 	}
 
+	return read(conn)
+}
+
+// readUntilIdle accumulates bytes until EOF or the read deadline, returning
+// whatever was received if at least one byte arrived.
+func readUntilIdle(conn net.Conn) ([]byte, error) {
 	var resp []byte
 
 	buffer := make([]byte, 4096)

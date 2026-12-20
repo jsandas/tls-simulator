@@ -14,7 +14,7 @@ A Go module for performing TLS handshakes and analyzing cryptographic parameters
 - **Protocol Version Detection**: Identify negotiated TLS protocol version
 - **Cipher Suite Analysis**: Determine the selected cipher suite from the handshake
 - **Key Exchange Analysis**: Identify elliptic curves used for ECDHE and DH key exchange parameters
-- **Comprehensive Support**: TLS 1.0, 1.1, 1.2, and 1.3 support with various cipher suites
+- **Comprehensive Support**: SSL 2.0, SSL 3.0, and TLS 1.0, 1.1, 1.2, and 1.3 support with various cipher suites
 
 ## Installation
 
@@ -87,13 +87,41 @@ func main() {
 }
 ```
 
+### SSLv2 Probing
+
+SSLv2 support is probed with `simulator.PerformSSLv2Handshake`, which performs the initial `CLIENT-HELLO` / `SERVER-HELLO` exchange (it does not send `CLIENT-MASTER-KEY` or establish session keys). Passing `nil` offers `ftls.DefaultSSLv2CipherSuites`. Server-returned SSLv2 `ERROR` messages are returned as `*ftls.SSLv2Error` (inspectable with `errors.As`):
+
+```go
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/jsandas/tls-simulator/ftls"
+    "github.com/jsandas/tls-simulator/simulator"
+)
+
+func main() {
+    result, err := simulator.PerformSSLv2Handshake(nil, "127.0.0.1:443")
+    if err != nil {
+        log.Fatalf("SSLv2 handshake failed: %v", err)
+    }
+
+    fmt.Printf("Protocol: %s (0x%04x)\n", ftls.ProtocolToName[result.Protocol], result.Protocol)
+    for _, cipher := range result.Ciphers {
+        fmt.Printf("Supported Cipher: 0x%06x : %s\n", cipher, ftls.SSLv2CipherToName[cipher])
+    }
+}
+```
+
 ### Analysis Capabilities
 
 The module can identify and analyze:
 
 #### Protocol Information
-- **TLS Version**: The negotiated protocol version (TLS 1.0, 1.1, 1.2, or 1.3)
-- **Cipher Suite**: The selected cipher suite from the offered list
+- **SSL/TLS Version**: The negotiated protocol version (SSL 2.0, SSL 3.0, TLS 1.0, 1.1, 1.2, or 1.3)
+- **Cipher Suite**: The selected cipher suite from the offered list (for SSL 2.0, all server-supported 24-bit cipher specs advertised in `SERVER-HELLO`)
 
 #### Key Exchange Analysis
 - **ECDHE Curves**: Identifies the elliptic curve used for ECDHE key exchange
@@ -177,6 +205,36 @@ type TLSHandshakeResult struct {
     Error       error                 // Any parsing errors
 }
 ```
+
+### `PerformSSLv2Handshake`
+
+```go
+func PerformSSLv2Handshake(
+    ciphers []uint32,             // 24-bit SSLv2 cipher specs to offer (nil uses ftls.DefaultSSLv2CipherSuites)
+    serverAddr string,            // Server address (host:port)
+) (*SSLv2HandshakeResult, error)
+```
+
+Probes a server by performing only the initial `CLIENT-HELLO` / `SERVER-HELLO` exchange (`CLIENT-MASTER-KEY` is never sent, so no session keys are established). If the server responds with an SSLv2 `ERROR` message, the returned error wraps `*ftls.SSLv2Error` (inspectable with `errors.As`).
+
+### `SSLv2HandshakeResult`
+
+```go
+type SSLv2HandshakeResult struct {
+    ServerHello *ftls.SSLv2ServerHelloMsg // Parsed SSLv2 SERVER-HELLO message
+    Protocol    int                       // Server protocol version (ftls.VersionSSL20)
+    Ciphers     []uint32                  // 24-bit cipher specs advertised by the server
+}
+```
+
+### Why `PerformSSLv2Handshake` is separate from `PerformTLSHandshake`
+
+SSLv2 predates the SSL 3.0 / TLS record and handshake design, so probing it through a dedicated function keeps both APIs type-safe and faithful to the wire protocol instead of overloading `PerformTLSHandshake`:
+
+1. **24-bit vs. 16-bit cipher IDs**: SSLv2 identifies cipher specs with 3-byte (24-bit) values stored in `uint32` (for example, `0x010080` for `SSL2_RC4_128_WITH_MD5`), whereas SSL 3.0 and TLS 1.0–1.3 use 2-byte (`uint16`) cipher suites.
+2. **Multi-cipher response vs. single negotiated cipher (and no curves or extensions)**: An SSLv2 `SERVER-HELLO` embeds the server's certificate directly and returns a list of supported cipher specs (`[]uint32`) rather than selecting a single cipher. SSLv2 has no SNI, ALPN, elliptic curves, or key shares, so the `curves []ftls.CurveID` parameter on `PerformTLSHandshake` does not apply.
+3. **Distinct record and message framing**: SSLv2 uses a 2-byte record header with the high bit set (`0x8000 | length`) and SSLv2-specific `CLIENT-HELLO`, `SERVER-HELLO`, and `ERROR` messages rather than the 5-byte TLS record layer. When a TLS-only server rejects an SSLv2 probe with a TLS alert record, `PerformSSLv2Handshake` still decodes and reports the alert name.
+4. **Shared transport**: Both functions share the internal `exchangeClientHello` helper for TCP dialing, deadlines, and STARTTLS negotiation. The TLS path reads until EOF/idle via `sendClientHello`, while SSLv2 performs a framed read of the 2-byte record header and payload (falling back to reading a TLS alert record if the server rejects SSLv2).
 
 ### Alert handling behavior
 
