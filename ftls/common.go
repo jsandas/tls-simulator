@@ -31,7 +31,9 @@ const (
 
 // TLS compression types.
 const (
-	CompressionNone uint8 = 0
+	CompressionNone    uint8 = 0
+	CompressionDeflate uint8 = 1
+	CompressionLZS     uint8 = 64
 )
 
 // TLS extension numbers.
