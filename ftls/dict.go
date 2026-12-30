@@ -3,7 +3,7 @@ package ftls
 // CipherToName maps TLS cipher suite constants to their string representations.
 // https://www.iana.org/assignments/tls-parameters#tls-parameters-4
 //
-//nolint:gosec // G101 false positive: TLS cipher suite names (e.g. TLS_ECCPWD_*), not credentials.
+// #nosec G101 -- false positive: TLS cipher suite names (e.g. TLS_ECCPWD_*), not credentials.
 var CipherToName = map[uint16]string{
 	// IANA TLS Cipher Suites.
 	TLS_NULL_WITH_NULL_NULL:                  "TLS_NULL_WITH_NULL_NULL",
