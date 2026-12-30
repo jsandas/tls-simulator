@@ -425,10 +425,22 @@ func PerformTLSHandshake(protocolVer uint16, ciphers []uint16,
 // responseReader reads a server's reply from conn after the ClientHello is written.
 type responseReader func(conn net.Conn) ([]byte, error)
 
-// sendClientHello writes clientHello to addr and reads the response until the
-// peer closes the connection or the read deadline expires.
+const (
+	tlsChangeCipherSpecRecordType = 0x14
+	tlsHandshakeRecordType        = 0x16
+	tlsApplicationDataRecordType  = 0x17
+	// maxTLSRecordPayload is the maximum RFC 5246/8446 ciphertext record length (16 KiB + 2 KiB).
+	maxTLSRecordPayload = 16384 + 2048
+	// maxTLSHandshakeBytes bounds response buffering against hostile peers.
+	maxTLSHandshakeBytes = 512 * 1024
+	// maxTLSRecords bounds the number of TLS records read during a single probe.
+	maxTLSRecords = 128
+)
+
+// sendClientHello writes clientHello to addr and reads the server's initial TLS
+// response, stopping as soon as the handshake flight or a terminal alert arrives.
 func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
-	return exchangeClientHello(addr, clientHello, readUntilIdle)
+	return exchangeClientHello(addr, clientHello, readTLSResponse)
 }
 
 // exchangeClientHello dials addr, performs STARTTLS when required for the port,
@@ -477,32 +489,178 @@ func exchangeClientHello(addr string, clientHello []byte, read responseReader) (
 	return read(conn)
 }
 
-// readUntilIdle accumulates bytes until EOF or the read deadline, returning
-// whatever was received if at least one byte arrived.
-func readUntilIdle(conn net.Conn) ([]byte, error) {
-	var resp []byte
+type tlsStreamState struct {
+	handshakeBuf      []byte
+	serverHello       []byte
+	serverKeyExchange []byte
+	done              bool
+	alertErr          error
+}
 
-	buffer := make([]byte, 4096)
-
-	for {
-		n, err := conn.Read(buffer)
-		if n > 0 {
-			resp = append(resp, buffer[:n]...)
+func (s *tlsStreamState) processRecord(contentType uint8, payload []byte) {
+	switch contentType {
+	case tlsAlertRecordType:
+		if len(payload) != tlsAlertPayloadLen {
+			s.alertErr = fmt.Errorf("TLS alert with malformed payload length %d", len(payload))
+			s.done = true
+			return
 		}
 
-		if err != nil {
-			// A peer may close immediately after sending ServerHello records; keep
-			// successfully read bytes for timeout/EOF so parsing can proceed.
-			if len(resp) > 0 && (isTimeoutError(err) || errors.Is(err, io.EOF)) {
-				return resp, nil
-			}
-			if isTimeoutError(err) {
-				return nil, fmt.Errorf("read timeout: %v", err)
-			}
+		alertLevel := payload[0]
+		alertDescription := payload[1]
+		// Fatal alerts are always terminal. Warning alerts are also treated
+		// as terminal until we have parsed a ServerHello or ServerKeyExchange.
+		if alertLevel == 2 || (s.serverHello == nil && s.serverKeyExchange == nil) {
+			s.alertErr = fmt.Errorf("TLS alert: %s (0x%02x)",
+				tlsAlertName(alertDescription), alertDescription)
+			s.done = true
+		}
 
-			return nil, fmt.Errorf("read error: %v", err)
+	case tlsHandshakeRecordType:
+		s.handshakeBuf = append(s.handshakeBuf, payload...)
+		s.drainHandshakeMessages()
+
+	case tlsChangeCipherSpecRecordType, tlsApplicationDataRecordType:
+		if s.serverHello != nil {
+			s.done = true
 		}
 	}
+}
+
+func (s *tlsStreamState) drainHandshakeMessages() {
+	for len(s.handshakeBuf) >= 4 {
+		handshakeType := s.handshakeBuf[0]
+		handshakeLenUint := uint32(s.handshakeBuf[1])<<16 |
+			uint32(s.handshakeBuf[2])<<8 |
+			uint32(s.handshakeBuf[3])
+		if handshakeLenUint > maxTLSHandshakeBytes {
+			s.done = true
+			return
+		}
+
+		handshakeLen := int(handshakeLenUint)
+		if 4+handshakeLen > len(s.handshakeBuf) {
+			return
+		}
+
+		msg := make([]byte, 4+handshakeLen)
+		copy(msg, s.handshakeBuf[:4+handshakeLen])
+		s.handshakeBuf = s.handshakeBuf[4+handshakeLen:]
+
+		switch handshakeType {
+		case ftls.TypeServerHello:
+			if s.serverHello == nil {
+				s.serverHello = msg
+				sh := &ftls.ServerHelloMsg{}
+				if sh.Unmarshal(msg) && sh.SupportedVersion == ftls.VersionTLS13 {
+					s.done = true
+				}
+			}
+		case ftls.TypeServerKeyExchange:
+			if s.serverKeyExchange == nil {
+				s.serverKeyExchange = msg
+			}
+		case ftls.TypeServerHelloDone:
+			s.done = true
+		}
+	}
+}
+
+// readTLSResponse reads TLS records from conn and stops as soon as the server's
+// initial flight completes (ServerHelloDone, TLS 1.3 ServerHello/HRR, terminal
+// alert, or CCS/ApplicationData after ServerHello) instead of waiting for the
+// read deadline to expire.
+func readTLSResponse(conn net.Conn) ([]byte, error) {
+	var (
+		resp  []byte
+		state tlsStreamState
+	)
+
+	header := make([]byte, tlsRecordHeaderLen)
+
+	for range maxTLSRecords {
+		if state.done || len(resp) >= maxTLSHandshakeBytes {
+			break
+		}
+
+		n, err := readExactOrPartial(conn, header)
+		if n > 0 {
+			resp = append(resp, header[:n]...)
+		}
+		if err != nil {
+			return handleTLSReadError(resp, err)
+		}
+
+		if !isValidTLSRecordHeader(header) {
+			return resp, nil
+		}
+
+		contentType := header[0]
+		recordLen := int(binary.BigEndian.Uint16(header[3:tlsRecordHeaderLen]))
+
+		var payload []byte
+		if recordLen > 0 {
+			payload = make([]byte, recordLen)
+			n, err = readExactOrPartial(conn, payload)
+			if n > 0 {
+				resp = append(resp, payload[:n]...)
+			}
+			if err != nil {
+				return handleTLSReadError(resp, err)
+			}
+		}
+
+		state.processRecord(contentType, payload)
+	}
+
+	return resp, nil
+}
+
+func readExactOrPartial(conn net.Conn, buf []byte) (int, error) {
+	total := 0
+	for total < len(buf) {
+		n, err := conn.Read(buf[total:])
+		if n > 0 {
+			total += n
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+
+	return total, nil
+}
+
+func handleTLSReadError(resp []byte, err error) ([]byte, error) {
+	// A peer may close immediately after sending ServerHello records; keep
+	// successfully read bytes for timeout/EOF so parsing can proceed.
+	if len(resp) > 0 && (isTimeoutError(err) || errors.Is(err, io.EOF)) {
+		return resp, nil
+	}
+	if isTimeoutError(err) {
+		return nil, fmt.Errorf("read timeout: %v", err)
+	}
+
+	return nil, fmt.Errorf("read error: %v", err)
+}
+
+func isValidTLSRecordHeader(header []byte) bool {
+	if len(header) != tlsRecordHeaderLen {
+		return false
+	}
+
+	switch header[0] {
+	case tlsChangeCipherSpecRecordType, tlsAlertRecordType, tlsHandshakeRecordType, tlsApplicationDataRecordType:
+	default:
+		return false
+	}
+
+	if header[1] != tlsVersionMajorByte || header[2] > 0x04 {
+		return false
+	}
+
+	recordLen := int(binary.BigEndian.Uint16(header[3:tlsRecordHeaderLen]))
+	return recordLen <= maxTLSRecordPayload
 }
 
 // isTimeoutError returns true if the error is a timeout.
@@ -523,75 +681,28 @@ func tlsAlertName(description uint8) string {
 }
 
 func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, err error) {
-	i := 0
-	for i+5 <= len(data) {
-		// Parse TLS record header
-		contentType := data[i]
+	var state tlsStreamState
 
-		length := int(binary.BigEndian.Uint16(data[i+3 : i+5]))
-		if i+5+length > len(data) {
+	i := 0
+	for i+tlsRecordHeaderLen <= len(data) {
+		contentType := data[i]
+		length := int(binary.BigEndian.Uint16(data[i+3 : i+tlsRecordHeaderLen]))
+		if i+tlsRecordHeaderLen+length > len(data) {
 			break // Malformed record
 		}
 
-		recordPayload := data[i+5 : i+5+length]
-
-		if contentType == 0x15 { // Alert
-			if len(recordPayload) == 2 {
-				alertLevel := recordPayload[0]
-				alertDescription := recordPayload[1]
-				// Fatal alerts are always terminal. Warning alerts are also treated
-				// as terminal until we have parsed a ServerHello or ServerKeyExchange.
-				if alertLevel == 2 || (serverHello == nil && serverKeyExchange == nil) {
-					return nil, nil, fmt.Errorf("TLS alert: %s (0x%02x)",
-						tlsAlertName(alertDescription), alertDescription)
-				}
-				i += 5 + length
-				continue
-			}
-			return nil, nil, fmt.Errorf("TLS alert with malformed payload length %d", len(recordPayload))
+		recordPayload := data[i+tlsRecordHeaderLen : i+tlsRecordHeaderLen+length]
+		state.processRecord(contentType, recordPayload)
+		if state.alertErr != nil {
+			return nil, nil, state.alertErr
 		}
 
-		if contentType == 0x16 { // Handshake
-			// Parse handshake messages within this record
-			j := 0
-			for j+4 <= len(recordPayload) {
-				handshakeType := recordPayload[j]
-				// Calculate handshake length using uint32 for safe arithmetic
-				handshakeLenUint := uint32(recordPayload[j+1])<<16 | uint32(recordPayload[j+2])<<8 | uint32(recordPayload[j+3])
-
-				// Check if the calculated length exceeds the maximum safe int value
-				if handshakeLenUint > (1<<31 - 1) {
-					break // Length too large, skip this message
-				}
-
-				handshakeLen := int(handshakeLenUint)
-				if handshakeLen < 0 || j+4+handshakeLen > len(recordPayload) {
-					break // Malformed handshake message
-				}
-
-				handshakeMessage := recordPayload[j : j+4+handshakeLen]
-
-				switch handshakeType {
-				case ftls.TypeServerHello:
-					if serverHello == nil {
-						serverHello = handshakeMessage
-					}
-				case ftls.TypeServerKeyExchange:
-					if serverKeyExchange == nil {
-						serverKeyExchange = handshakeMessage
-					}
-				}
-
-				j += 4 + handshakeLen
-			}
-		}
-
-		i += 5 + length
+		i += tlsRecordHeaderLen + length
 	}
 
-	if serverHello == nil && serverKeyExchange == nil {
+	if state.serverHello == nil && state.serverKeyExchange == nil {
 		return nil, nil, fmt.Errorf("no ServerHello or ServerKeyExchange found in response")
 	}
 
-	return serverHello, serverKeyExchange, nil
+	return state.serverHello, state.serverKeyExchange, nil
 }
