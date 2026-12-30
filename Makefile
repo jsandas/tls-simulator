@@ -90,8 +90,12 @@ go-mod-tidy:
 fmt:
 	gofmt -s -w .
 
+security:
+	gosec ./...
+	@echo "Security checks passed!"
+
 # Run all code quality checks
-quality: fmt-check go-mod-tidy lint
+quality: fmt-check go-mod-tidy lint security
 	@echo "All code quality checks passed!"
 
 # Run example
@@ -114,11 +118,12 @@ help:
 	@echo "  clean               - Clean build artifacts"
 	@echo ""
 	@echo "Code Quality:"
-	@echo "  quality             - Run all code quality checks"
+	@echo "  quality             - Run all code quality checks (including security)"
 	@echo "  lint                - Run golangci-lint"
 	@echo "  lint-install        - Install golangci-lint and run linting"
 	@echo "  fmt-check           - Check code formatting"
 	@echo "  fmt                 - Format code with gofmt"
+	@echo "  security            - Run security checks with gosec"
 	@echo "  go-mod-tidy         - Check if go.mod is tidy"
 	@echo ""
 	@echo "Other:"
