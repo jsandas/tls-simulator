@@ -21,9 +21,6 @@ The following linters are enabled and must pass:
 - **gocyclo**: Checks cyclomatic complexity (max: 14)
 - **lll**: Enforces line length limits
 
-### Security
-- **gosec**: Scans for security vulnerabilities
-
 ### Code Style & Readability
 - **godot**: Ensures Go doc comments end with a period
 - **gocritic**: Detects code style and best practice issues
@@ -46,7 +43,6 @@ The following linters are disabled for `*_test.go` files:
 - gocyclo (complexity check not needed for tests)
 - errcheck (error checking not required in test setup)
 - dupl (code duplication acceptable in tests)
-- gosec (security checks less critical in tests)
 
 ### Generated Code
 Linting for generated code uses lax rules and applies preset exclusions for:
@@ -65,6 +61,12 @@ Linting for generated code uses lax rules and applies preset exclusions for:
 - **dupl threshold**: 100 lines (code blocks with 100+ duplicate lines trigger warnings)
 - **gocyclo min-complexity**: 14 (functions with cyclomatic complexity > 14 trigger warnings)
 
+## Security Checks
+
+Security scanning with `gosec` is run separately from `golangci-lint`:
+- Locally via `make security` or `make security-install` (also included in `make quality`)
+- In CI via the `security` job in `.github/workflows/quality.yml`
+
 ## Best Practices
 
 When writing code for this project:
@@ -74,22 +76,26 @@ When writing code for this project:
 3. **Documentation**: All exported functions must have doc comments ending with a period
 4. **Complexity**: Keep function cyclomatic complexity under 14
 5. **Duplication**: Avoid duplicating code blocks larger than 100 lines
-6. **Security**: Be aware of security vulnerabilities detected by gosec
+6. **Security**: Be aware of security vulnerabilities detected by `gosec` (`make security`)
 7. **Code Style**: Follow Go conventions and best practices as enforced by gocritic
 
-## Running Linters
+## Running Linters and Security Checks
 
 To check your code against these standards:
 
 ```bash
 make lint              # Run golangci-lint (requires installation)
 make lint-install      # Install golangci-lint and run linting
+make security          # Run gosec (requires installation)
+make security-install  # Install gosec and run security checks
+make quality           # Run formatting, go mod tidy check, lint, and security checks
 ```
 
 Or directly:
 
 ```bash
 golangci-lint run --timeout=5m
+gosec ./...
 ```
 
 ## Notes

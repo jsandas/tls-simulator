@@ -234,7 +234,21 @@ SSLv2 predates the SSL 3.0 / TLS record and handshake design, so probing it thro
 1. **24-bit vs. 16-bit cipher IDs**: SSLv2 identifies cipher specs with 3-byte (24-bit) values stored in `uint32` (for example, `0x010080` for `SSL2_RC4_128_WITH_MD5`), whereas SSL 3.0 and TLS 1.0–1.3 use 2-byte (`uint16`) cipher suites.
 2. **Multi-cipher response vs. single negotiated cipher (and no curves or extensions)**: An SSLv2 `SERVER-HELLO` embeds the server's certificate directly and returns a list of supported cipher specs (`[]uint32`) rather than selecting a single cipher. SSLv2 has no SNI, ALPN, elliptic curves, or key shares, so the `curves []ftls.CurveID` parameter on `PerformTLSHandshake` does not apply.
 3. **Distinct record and message framing**: SSLv2 uses a 2-byte record header with the high bit set (`0x8000 | length`) and SSLv2-specific `CLIENT-HELLO`, `SERVER-HELLO`, and `ERROR` messages rather than the 5-byte TLS record layer. When a TLS-only server rejects an SSLv2 probe with a TLS alert record, `PerformSSLv2Handshake` still decodes and reports the alert name.
-4. **Shared transport**: Both functions share the internal `exchangeClientHello` helper for TCP dialing, deadlines, and STARTTLS negotiation. The TLS path reads until EOF/idle via `sendClientHello`, while SSLv2 performs a framed read of the 2-byte record header and payload (falling back to reading a TLS alert record if the server rejects SSLv2).
+4. **Shared transport**: Both functions share the internal `exchangeClientHello` helper for TCP dialing, deadlines, and STARTTLS negotiation. Both the TLS path (`readTLSResponse`) and SSLv2 path (`readSSLv2Response`) perform framed reads so probes return as soon as the server's initial flight or alert completes rather than waiting for EOF or the read deadline.
+
+### Cipher Metadata and Filtering (`ftls`)
+
+`ftls` exposes static, RFC-derived metadata for every cipher suite in `ftls.CipherToName` so callers can filter or group suites without maintaining duplicate tables or parsing names:
+
+- **Types**: `ftls.CipherSuiteInfo` (`ID`, `Name`, `MinVersion`, `MaxVersion`, `Auth`, `Negotiable`, `Export`, `NullCipher`, `AEAD`, and `SupportsProtocol(version)`), `ftls.CipherAuth` (`NONE`, `TLS13`, `RSA`, `ECDSA`, `DSS`, `PSK`, `RSA_PSK`, `SRP`, `KRB5`, `ANON`, `GOST`, `ECCPWD`), and `ftls.CipherFilter`.
+- **Helpers**:
+  - `ftls.CipherInfo(id uint16) (CipherSuiteInfo, bool)` — look up metadata for a suite ID.
+  - `ftls.CiphersForProtocol(version uint16) []uint16` — negotiable suites valid for a TLS/SSL version in deterministic ascending ID order.
+  - `ftls.FilterCiphers(filter CipherFilter) []uint16` — all known suites matching `filter` in deterministic ascending ID order.
+  - `ftls.FilterCipherList(ciphers []uint16, filter CipherFilter) []uint16` — filter a caller-provided slice while preserving first-occurrence input order (duplicate and unknown IDs are excluded).
+  - `ftls.GroupCiphersByAuth(ciphers []uint16) map[CipherAuth][]uint16` — group known suites by authentication family while preserving first-occurrence input order within each group (duplicate and unknown IDs are ignored).
+
+`simulator.PerformTLSHandshake` remains intentionally unfiltered so callers can still probe arbitrary or non-standard cipher combinations.
 
 ### Alert handling behavior
 
