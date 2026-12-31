@@ -295,7 +295,7 @@ func buildClientHello(protocolVer uint16, ciphers []uint16,
 			clientMsg.CipherSuites = ftls.DefaultCipherSuitesTLS13
 		}
 	} else if len(ciphers) == 0 {
-		clientMsg.CipherSuites = ftls.DefaultCipherSuites
+		clientMsg.CipherSuites = ftls.DefaultCipherSuitesForSimulator
 	}
 
 	if len(curves) == 0 {
