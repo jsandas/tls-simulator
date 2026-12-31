@@ -210,7 +210,7 @@ func TestNginx130_TLS12Only(t *testing.T) {
 }
 
 // TestNginx130_TLS10To13 tests Nginx 1.30 configured with tls10+ config (port 2443).
-// OpenSSL 3.5.7 in Nginx 1.30 accepts TLS 1.3 and TLS 1.2, but disables legacy TLS 1.0 / TLS 1.1.
+// OpenSSL 3.5 in Nginx 1.30 accepts TLS 1.3 and TLS 1.2, but disables legacy TLS 1.0 / TLS 1.1.
 func TestNginx130_TLS10To13(t *testing.T) {
 	curves := []ftls.CurveID{ftls.X25519, ftls.CurveP256}
 
@@ -256,7 +256,7 @@ func TestNginx130_TLS10To13(t *testing.T) {
 			Nginx130_TLS10_TLS13_Addr,
 		)
 		if err == nil {
-			t.Errorf("Expected TLS 1.1 handshake to be rejected by OpenSSL 3.5.7, but it succeeded")
+			t.Errorf("Expected TLS 1.1 handshake to be rejected by OpenSSL 3.5, but it succeeded")
 		} else {
 			t.Logf("Correctly rejected TLS 1.1 connection: %v", err)
 		}
@@ -271,7 +271,7 @@ func TestNginx130_TLS10To13(t *testing.T) {
 			Nginx130_TLS10_TLS13_Addr,
 		)
 		if err == nil {
-			t.Errorf("Expected TLS 1.0 handshake to be rejected by OpenSSL 3.5.7, but it succeeded")
+			t.Errorf("Expected TLS 1.0 handshake to be rejected by OpenSSL 3.5, but it succeeded")
 		} else {
 			t.Logf("Correctly rejected TLS 1.0 connection: %v", err)
 		}
