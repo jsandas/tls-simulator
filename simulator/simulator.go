@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/mlkem"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,15 +18,25 @@ import (
 	"github.com/jsandas/tls-simulator/ftls"
 )
 
-// TLSHandshakeResult contains the parsed ServerHello and key exchange information.
+// TLSHandshakeResult contains the parsed ServerHello, certificate, and key exchange information.
 type TLSHandshakeResult struct {
-	ServerHello *ftls.ServerHelloMsg
-	Protocol    int
-	Cipher      uint16
-	// KeyType     string
-	// KeySize     int
-	CurveID ftls.CurveID
-	Error   error
+	ServerHello     *ftls.ServerHelloMsg
+	Protocol        int
+	Cipher          uint16
+	CurveID         ftls.CurveID
+	Certificates    []*x509.Certificate // Parsed leaf-first X.509 chain (TLS <= 1.2)
+	RawCertificates [][]byte            // Raw DER-encoded certificates, leaf first (TLS <= 1.2)
+	Error           error
+}
+
+// HandshakeOptions configures a simulated TLS handshake.
+type HandshakeOptions struct {
+	ProtocolVersion uint16
+	CipherSuites    []uint16
+	Curves          []ftls.CurveID
+	ServerName      string        // SNI hostname; defaults to host of serverAddr when dialing (omitted for IP literals)
+	Timeout         time.Duration // Fallback timeout when ctx has no deadline
+	SkipStartTLS    bool          // Skip STARTTLS negotiation (dialing helpers only)
 }
 
 var (
@@ -307,20 +318,17 @@ func buildClientHello(protocolVer uint16, ciphers []uint16,
 		}
 	}
 
-	keyShareCurves := clientMsg.SupportedCurves
 	if protocolVer == tls.VersionTLS13 {
-		keyShareCurves = selectTLS13KeyShareCurves(clientMsg.SupportedCurves)
+		keyShareCurves := selectTLS13KeyShareCurves(clientMsg.SupportedCurves)
+		keyShares, err := buildKeyShares(keyShareCurves)
+		if err != nil {
+			return nil, err
+		}
+		if len(clientMsg.SupportedCurves) > 0 && len(keyShares) == 0 {
+			return nil, fmt.Errorf("no TLS 1.3 key shares could be built from supported curves")
+		}
+		clientMsg.KeyShares = keyShares
 	}
-
-	keyShares, err := buildKeyShares(keyShareCurves)
-	if err != nil {
-		return nil, err
-	}
-	if protocolVer == tls.VersionTLS13 && len(clientMsg.SupportedCurves) > 0 && len(keyShares) == 0 {
-		return nil, fmt.Errorf("no TLS 1.3 key shares could be built from supported curves")
-	}
-
-	clientMsg.KeyShares = keyShares
 
 	return clientMsg, nil
 }
@@ -342,16 +350,41 @@ func createTLSRecord(handshakeMsg []byte) ([]byte, error) {
 	return record, nil
 }
 
+// buildClientHelloRecord validates handshake options, builds and marshals ClientHello,
+// and wraps it in a TLS record.
+func buildClientHelloRecord(opts HandshakeOptions) ([]byte, error) {
+	if opts.ProtocolVersion == 0 || opts.ProtocolVersion == ftls.VersionSSL20 {
+		return nil, fmt.Errorf("unsupported TLS protocol version: 0x%04x", opts.ProtocolVersion)
+	}
+
+	clientMsg, err := buildClientHello(opts.ProtocolVersion, opts.CipherSuites, opts.Curves, opts.ServerName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build ClientHello: %v", err)
+	}
+
+	clientHello, err := clientMsg.MarshalMsg(false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal ClientHello: %v", err)
+	}
+
+	tlsRecord, err := createTLSRecord(clientHello)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create TLS record: %v", err)
+	}
+
+	return tlsRecord, nil
+}
+
 // parseServerResponse processes the server's response and creates a TLSHandshakeResult.
-func parseServerResponse(serverHelloBytes, serverKeyExchangeBytes []byte) (*TLSHandshakeResult, error) {
+func parseServerResponse(flight handshakeFlight) (*TLSHandshakeResult, error) {
 	result := &TLSHandshakeResult{}
 
-	if serverHelloBytes == nil {
+	if flight.serverHello == nil {
 		return nil, fmt.Errorf("no ServerHello message received")
 	}
 
 	serverHello := &ftls.ServerHelloMsg{}
-	if !serverHello.Unmarshal(serverHelloBytes) {
+	if !serverHello.Unmarshal(flight.serverHello) {
 		return nil, fmt.Errorf("failed to unmarshal ServerHello")
 	}
 
@@ -368,19 +401,42 @@ func parseServerResponse(serverHelloBytes, serverKeyExchangeBytes []byte) (*TLSH
 		result.CurveID = serverHello.ServerShare.Group
 	}
 
-	if serverKeyExchangeBytes != nil {
+	var parseErrs []error
+
+	if flight.certificate != nil {
+		certMsg := &ftls.CertificateMsg{}
+		if !certMsg.Unmarshal(flight.certificate) {
+			parseErrs = append(parseErrs, fmt.Errorf("failed to unmarshal Certificate"))
+		} else if len(certMsg.Certificates) > 0 {
+			result.RawCertificates = certMsg.Certificates
+			for i, der := range certMsg.Certificates {
+				cert, err := x509.ParseCertificate(der)
+				if err != nil {
+					parseErrs = append(parseErrs, fmt.Errorf("failed to parse certificate %d: %w", i, err))
+					continue
+				}
+				result.Certificates = append(result.Certificates, cert)
+			}
+		}
+	}
+
+	if flight.serverKeyExchange != nil {
 		serverKeyExchange := &ftls.ServerKeyExchangeMsg{}
-		if !serverKeyExchange.Unmarshal(serverKeyExchangeBytes) {
+		if !serverKeyExchange.Unmarshal(flight.serverKeyExchange) {
 			return nil, fmt.Errorf("failed to unmarshal ServerKeyExchange")
 		}
 
 		err := serverKeyExchange.GetKey()
 		if err != nil {
-			result.Error = fmt.Errorf("failed to parse ServerKeyExchange: %v", err)
+			parseErrs = append(parseErrs, fmt.Errorf("failed to parse ServerKeyExchange: %w", err))
 		} else {
 			result.ServerHello.ServerShare.Group = serverKeyExchange.CurveID
 			result.CurveID = serverKeyExchange.CurveID
 		}
+	}
+
+	if len(parseErrs) > 0 {
+		result.Error = errors.Join(parseErrs...)
 	}
 
 	return result, nil
@@ -389,37 +445,156 @@ func parseServerResponse(serverHelloBytes, serverKeyExchangeBytes []byte) (*TLSH
 // PerformTLSHandshake performs a TLS handshake with the specified parameters.
 func PerformTLSHandshake(protocolVer uint16, ciphers []uint16,
 	curves []ftls.CurveID, serverAddr string) (*TLSHandshakeResult, error) {
-	sniHost, _, err := net.SplitHostPort(serverAddr)
+	return PerformTLSHandshakeContext(context.Background(), serverAddr, HandshakeOptions{
+		ProtocolVersion: protocolVer,
+		CipherSuites:    ciphers,
+		Curves:          curves,
+	})
+}
+
+// PerformTLSHandshakeContext dials serverAddr with ctx, optionally runs STARTTLS,
+// and calls PerformTLSHandshakeOnConn.
+func PerformTLSHandshakeContext(
+	ctx context.Context,
+	serverAddr string,
+	opts HandshakeOptions,
+) (*TLSHandshakeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	host, port, err := net.SplitHostPort(serverAddr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid server address: %v", err)
 	}
 
-	clientMsg, err := buildClientHello(protocolVer, ciphers, curves, sniHost)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build ClientHello: %v", err)
+	if opts.ServerName == "" && net.ParseIP(host) == nil {
+		opts.ServerName = host
 	}
 
-	clientHello, err := clientMsg.MarshalMsg(false)
+	tlsRecord, err := buildClientHelloRecord(opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal ClientHello: %v", err)
+		return nil, err
 	}
 
-	tlsRecord, err := createTLSRecord(clientHello)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create TLS record: %v", err)
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
 	}
 
-	resp, err := sendClientHello(serverAddr, tlsRecord)
-	if err != nil {
-		return nil, fmt.Errorf("handshake failed: %v", err)
+	dialCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, defaultDialTimeout)
+		defer cancel()
 	}
 
-	serverHello, serverKeyExchange, err := getHandshakeMessages(resp)
+	dialer := &net.Dialer{}
+	conn, err := dialer.DialContext(dialCtx, "tcp", serverAddr)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("handshake failed: connection failed: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("handshake failed: connection failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if !opts.SkipStartTLS {
+		if err = starttls.StartTLS(dialCtx, conn, port); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("handshake failed: STARTTLS negotiation failed: %w", ctxErr)
+			}
+			return nil, fmt.Errorf("handshake failed: STARTTLS negotiation failed: %v", err)
+		}
+	}
+
+	return performTLSHandshakeOnConnWithRecord(ctx, conn, tlsRecord, opts.Timeout)
+}
+
+// PerformTLSHandshakeOnConn runs a ClientHello/ServerHello exchange over an
+// already-connected net.Conn (e.g., after the caller has dialed and run STARTTLS).
+func PerformTLSHandshakeOnConn(
+	ctx context.Context,
+	conn net.Conn,
+	opts HandshakeOptions,
+) (*TLSHandshakeResult, error) {
+	if conn == nil {
+		return nil, errors.New("connection cannot be nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	tlsRecord, err := buildClientHelloRecord(opts)
+	if err != nil {
+		return nil, err
+	}
+
+	return performTLSHandshakeOnConnWithRecord(ctx, conn, tlsRecord, opts.Timeout)
+}
+
+func resolveHandshakeDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	if ctxDeadline, ok := ctx.Deadline(); ok {
+		if timeout > 0 {
+			optDeadline := time.Now().Add(timeout)
+			if optDeadline.Before(ctxDeadline) {
+				return optDeadline
+			}
+		}
+		return ctxDeadline
+	}
+
+	if timeout > 0 {
+		return time.Now().Add(timeout)
+	}
+
+	return time.Now().Add(defaultIOTimeout)
+}
+
+func performTLSHandshakeOnConnWithRecord(
+	ctx context.Context,
+	conn net.Conn,
+	tlsRecord []byte,
+	timeout time.Duration,
+) (*TLSHandshakeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("handshake failed: %w", err)
+	}
+
+	if err := conn.SetDeadline(resolveHandshakeDeadline(ctx, timeout)); err != nil {
+		return nil, fmt.Errorf("handshake failed: failed to set deadline: %v", err)
+	}
+
+	cancelDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cancelDone)
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer func() {
+		if !stop() {
+			<-cancelDone
+		}
+	}()
+
+	if _, err := conn.Write(tlsRecord); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("handshake failed: failed to write ClientHello: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("handshake failed: failed to write ClientHello: %v", err)
+	}
+
+	resp, err := readTLSResponseContext(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("handshake failed: %w", err)
+	}
+
+	flight, err := getHandshakeMessages(resp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get handshake messages: %v", err)
 	}
 
-	return parseServerResponse(serverHello, serverKeyExchange)
+	return parseServerResponse(flight)
 }
 
 // responseReader reads a server's reply from conn after the ClientHello is written.
@@ -435,6 +610,9 @@ const (
 	maxTLSHandshakeBytes = 512 * 1024
 	// maxTLSRecords bounds the number of TLS records read during a single probe.
 	maxTLSRecords = 128
+
+	defaultDialTimeout = 5 * time.Second
+	defaultIOTimeout   = 2 * time.Second
 )
 
 // sendClientHello writes clientHello to addr and reads the server's initial TLS
@@ -446,7 +624,7 @@ func sendClientHello(addr string, clientHello []byte) ([]byte, error) {
 // exchangeClientHello dials addr, performs STARTTLS when required for the port,
 // writes clientHello, and returns the response produced by read.
 func exchangeClientHello(addr string, clientHello []byte, read responseReader) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultDialTimeout)
 	defer cancel()
 
 	dialer := &net.Dialer{}
@@ -470,7 +648,7 @@ func exchangeClientHello(addr string, clientHello []byte, read responseReader) (
 	}
 
 	// Set write deadline and send ClientHello
-	err = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	err = conn.SetWriteDeadline(time.Now().Add(defaultIOTimeout))
 	if err != nil {
 		return nil, fmt.Errorf("failed to set write deadline: %v", err)
 	}
@@ -481,7 +659,7 @@ func exchangeClientHello(addr string, clientHello []byte, read responseReader) (
 	}
 
 	// Set read deadline and read response
-	err = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	err = conn.SetReadDeadline(time.Now().Add(defaultIOTimeout))
 	if err != nil {
 		return nil, fmt.Errorf("failed to set read deadline: %v", err)
 	}
@@ -489,15 +667,28 @@ func exchangeClientHello(addr string, clientHello []byte, read responseReader) (
 	return read(conn)
 }
 
+type handshakeFlight struct {
+	serverHello       []byte
+	certificate       []byte
+	serverKeyExchange []byte
+	serverHelloDone   bool
+}
+
 type tlsStreamState struct {
 	handshakeBuf      []byte
 	serverHello       []byte
+	certificate       []byte
 	serverKeyExchange []byte
+	serverHelloDone   bool
 	done              bool
 	alertErr          error
 }
 
 func (s *tlsStreamState) processRecord(contentType uint8, payload []byte) {
+	if s.done {
+		return
+	}
+
 	switch contentType {
 	case tlsAlertRecordType:
 		if len(payload) != tlsAlertPayloadLen {
@@ -556,11 +747,16 @@ func (s *tlsStreamState) drainHandshakeMessages() {
 					s.done = true
 				}
 			}
+		case ftls.TypeCertificate:
+			if s.certificate == nil {
+				s.certificate = msg
+			}
 		case ftls.TypeServerKeyExchange:
 			if s.serverKeyExchange == nil {
 				s.serverKeyExchange = msg
 			}
 		case ftls.TypeServerHelloDone:
+			s.serverHelloDone = true
 			s.done = true
 		}
 	}
@@ -571,6 +767,10 @@ func (s *tlsStreamState) drainHandshakeMessages() {
 // alert, or CCS/ApplicationData after ServerHello) instead of waiting for the
 // read deadline to expire.
 func readTLSResponse(conn net.Conn) ([]byte, error) {
+	return readTLSResponseContext(context.Background(), conn)
+}
+
+func readTLSResponseContext(ctx context.Context, conn net.Conn) ([]byte, error) {
 	var (
 		resp  []byte
 		state tlsStreamState
@@ -588,7 +788,7 @@ func readTLSResponse(conn net.Conn) ([]byte, error) {
 			resp = append(resp, header[:n]...)
 		}
 		if err != nil {
-			return handleTLSReadError(resp, err)
+			return handleTLSReadError(ctx, resp, err)
 		}
 
 		if !isValidTLSRecordHeader(header) {
@@ -606,7 +806,7 @@ func readTLSResponse(conn net.Conn) ([]byte, error) {
 				resp = append(resp, payload[:n]...)
 			}
 			if err != nil {
-				return handleTLSReadError(resp, err)
+				return handleTLSReadError(ctx, resp, err)
 			}
 		}
 
@@ -634,7 +834,10 @@ func readExactOrPartial(conn net.Conn, buf []byte) (int, error) {
 	return total, nil
 }
 
-func handleTLSReadError(resp []byte, err error) ([]byte, error) {
+func handleTLSReadError(ctx context.Context, resp []byte, err error) ([]byte, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("read error: %w", ctxErr)
+	}
 	// A peer may close immediately after sending ServerHello records; keep
 	// successfully read bytes for timeout/EOF so parsing can proceed.
 	if len(resp) > 0 && (isTimeoutError(err) || errors.Is(err, io.EOF)) {
@@ -668,10 +871,8 @@ func isValidTLSRecordHeader(header []byte) bool {
 
 // isTimeoutError returns true if the error is a timeout.
 func isTimeoutError(err error) bool {
-	if err, ok := err.(net.Error); ok {
-		return err.Timeout()
-	}
-	return false
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // tlsAlertName returns the string representation of a TLS alert description code.
@@ -683,7 +884,7 @@ func tlsAlertName(description uint8) string {
 	return "unknown"
 }
 
-func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, err error) {
+func getHandshakeMessages(data []byte) (handshakeFlight, error) {
 	var state tlsStreamState
 
 	i := 0
@@ -697,15 +898,23 @@ func getHandshakeMessages(data []byte) (serverHello, serverKeyExchange []byte, e
 		recordPayload := data[i+tlsRecordHeaderLen : i+tlsRecordHeaderLen+length]
 		state.processRecord(contentType, recordPayload)
 		if state.alertErr != nil {
-			return nil, nil, state.alertErr
+			return handshakeFlight{}, state.alertErr
+		}
+		if state.done {
+			break
 		}
 
 		i += tlsRecordHeaderLen + length
 	}
 
 	if state.serverHello == nil && state.serverKeyExchange == nil {
-		return nil, nil, fmt.Errorf("no ServerHello or ServerKeyExchange found in response")
+		return handshakeFlight{}, fmt.Errorf("no ServerHello or ServerKeyExchange found in response")
 	}
 
-	return state.serverHello, state.serverKeyExchange, nil
+	return handshakeFlight{
+		serverHello:       state.serverHello,
+		certificate:       state.certificate,
+		serverKeyExchange: state.serverKeyExchange,
+		serverHelloDone:   state.serverHelloDone,
+	}, nil
 }
