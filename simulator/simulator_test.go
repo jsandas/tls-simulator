@@ -6,7 +6,9 @@ import (
 	"crypto/mlkem"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,7 +64,7 @@ func TestSendClientHelloRejectsPartialResponseOnConnectionReset(t *testing.T) {
 	}
 	defer l.Close()
 
-	alertRecord := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2f}
+	partialRecord := []byte{0x16, 0x03, 0x03, 0x00, 0x10, 0x02, 0x00}
 	serverDone := make(chan struct{})
 
 	go func() {
@@ -75,7 +77,7 @@ func TestSendClientHelloRejectsPartialResponseOnConnectionReset(t *testing.T) {
 
 		buf := make([]byte, 4096)
 		_, _ = conn.Read(buf)
-		_, _ = conn.Write(alertRecord)
+		_, _ = conn.Write(partialRecord)
 		if tcpConn, ok := conn.(*net.TCPConn); ok {
 			_ = tcpConn.SetLinger(0)
 		}
@@ -124,9 +126,15 @@ func TestPerformTLSHandshake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to listen: %v", err)
 		}
-		defer l.Close()
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
 
 		go func() {
+			defer close(serverDone)
 			conn, err := l.Accept()
 			if err != nil {
 				return
@@ -147,7 +155,10 @@ func TestPerformTLSHandshake(t *testing.T) {
 				return
 			}
 
-			record, err := createTLSRecord(shBytes)
+			shdBytes := []byte{ftls.TypeServerHelloDone, 0x00, 0x00, 0x00}
+			payload := append(shBytes, shdBytes...)
+
+			record, err := createTLSRecord(payload)
 			if err != nil {
 				return
 			}
@@ -177,9 +188,15 @@ func TestPerformTLSHandshake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to listen: %v", err)
 		}
-		defer l.Close()
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
 
 		go func() {
+			defer close(serverDone)
 			conn, err := l.Accept()
 			if err != nil {
 				return
@@ -239,9 +256,15 @@ func TestPerformTLSHandshake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to listen: %v", err)
 		}
-		defer l.Close()
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
 
 		go func() {
+			defer close(serverDone)
 			var combinedPayload []byte
 
 			conn, err := l.Accept()
@@ -281,8 +304,9 @@ func TestPerformTLSHandshake(t *testing.T) {
 				return
 			}
 
-			// Combine ServerHello and ServerKeyExchange into a single record payload
+			// Combine ServerHello, ServerKeyExchange, and ServerHelloDone into a single record payload.
 			combinedPayload = append(combinedPayload, skeBytes...)
+			combinedPayload = append(combinedPayload, ftls.TypeServerHelloDone, 0x00, 0x00, 0x00)
 
 			record, err := createTLSRecord(combinedPayload)
 			if err != nil {
@@ -310,9 +334,15 @@ func TestPerformTLSHandshake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to listen: %v", err)
 		}
-		defer l.Close()
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
 
 		go func() {
+			defer close(serverDone)
 			conn, err := l.Accept()
 			if err != nil {
 				return
@@ -338,9 +368,15 @@ func TestPerformTLSHandshake(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to listen: %v", err)
 		}
-		defer l.Close()
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
 
 		go func() {
+			defer close(serverDone)
 			conn, err := l.Accept()
 			if err != nil {
 				return
@@ -357,6 +393,249 @@ func TestPerformTLSHandshake(t *testing.T) {
 		_, err = PerformTLSHandshake(tls.VersionTLS12, nil, nil, l.Addr().String())
 		if err == nil {
 			t.Fatal("expected error for server timeout with no data, got nil")
+		}
+	})
+
+	t.Run("fatal alert stops early", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
+
+		go func() {
+			defer close(serverDone)
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+			// Fatal handshake_failure (0x28) while keeping socket open.
+			_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = conn.Read(buf)
+		}()
+
+		_, err = PerformTLSHandshake(tls.VersionTLS12, nil, nil, l.Addr().String())
+		if err == nil || !strings.Contains(err.Error(), "TLS alert: handshake_failure (0x28)") {
+			t.Fatalf("PerformTLSHandshake() error = %v, want TLS alert handshake_failure", err)
+		}
+	})
+
+	t.Run("fragmented handshake messages across multiple records", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
+
+		go func() {
+			defer close(serverDone)
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+
+			sh := &ftls.ServerHelloMsg{
+				Vers:        ftls.VersionTLS12,
+				Random:      make([]byte, 32),
+				CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			}
+			shBytes, err := sh.Marshal()
+			if err != nil {
+				return
+			}
+
+			// Synthetic Certificate message split across two TLS records.
+			certPayload := make([]byte, 10)
+			certMsg := append([]byte{ftls.TypeCertificate, 0x00, 0x00, byte(len(certPayload))}, certPayload...)
+
+			ske := &ftls.ServerKeyExchangeMsg{
+				Key: []byte{
+					0x03,       // named curve
+					0x00, 0x1d, // X25519 curve ID
+					0x20, // 32 bytes key length
+					1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+					17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+				},
+			}
+			skeBytes, err := ske.Marshal()
+			if err != nil {
+				return
+			}
+
+			stream := append([]byte{}, shBytes...)
+			stream = append(stream, certMsg...)
+			stream = append(stream, skeBytes...)
+			stream = append(stream, ftls.TypeServerHelloDone, 0x00, 0x00, 0x00)
+
+			splitAt := len(shBytes) + 6
+			rec1, err := createTLSRecord(stream[:splitAt])
+			if err != nil {
+				return
+			}
+			rec2, err := createTLSRecord(stream[splitAt:])
+			if err != nil {
+				return
+			}
+
+			_, _ = conn.Write(rec1)
+			_, _ = conn.Write(rec2)
+
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = conn.Read(buf)
+		}()
+
+		res, err := PerformTLSHandshake(tls.VersionTLS12, nil, nil, l.Addr().String())
+		if err != nil {
+			t.Fatalf("PerformTLSHandshake failed: %v", err)
+		}
+		if res.Cipher != ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
+			t.Errorf("Cipher = 0x%04x, want 0x%04x", res.Cipher, ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
+		}
+		if res.CurveID != ftls.X25519 {
+			t.Errorf("CurveID = %v, want %v", res.CurveID, ftls.X25519)
+		}
+	})
+
+	t.Run("TLS 1.2 partial flight without ServerHelloDone succeeds on EOF", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
+
+		go func() {
+			defer close(serverDone)
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+
+			sh := &ftls.ServerHelloMsg{
+				Vers:        ftls.VersionTLS12,
+				Random:      make([]byte, 32),
+				CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			}
+			shBytes, err := sh.Marshal()
+			if err != nil {
+				return
+			}
+			record, err := createTLSRecord(shBytes)
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write(record)
+		}()
+
+		res, err := PerformTLSHandshake(tls.VersionTLS12, nil, nil, l.Addr().String())
+		if err != nil {
+			t.Fatalf("PerformTLSHandshake failed: %v", err)
+		}
+		if res.Protocol != tls.VersionTLS12 || res.Cipher != ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
+			t.Fatalf("unexpected result: protocol=%#x cipher=%#x", res.Protocol, res.Cipher)
+		}
+	})
+
+	t.Run("warning alert after ServerHello is ignored until ServerHelloDone", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+
+		serverDone := make(chan struct{})
+		defer func() {
+			_ = l.Close()
+			<-serverDone
+		}()
+
+		go func() {
+			defer close(serverDone)
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+
+			sh := &ftls.ServerHelloMsg{
+				Vers:        ftls.VersionTLS12,
+				Random:      make([]byte, 32),
+				CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			}
+			shBytes, err := sh.Marshal()
+			if err != nil {
+				return
+			}
+			shRec, err := createTLSRecord(shBytes)
+			if err != nil {
+				return
+			}
+
+			warningAlert := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70} // unrecognized_name warning
+
+			ske := &ftls.ServerKeyExchangeMsg{
+				Key: []byte{
+					0x03,       // named curve
+					0x00, 0x1d, // X25519 curve ID
+					0x20, // 32 bytes key length
+					1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+					17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+				},
+			}
+			skeBytes, err := ske.Marshal()
+			if err != nil {
+				return
+			}
+			tail := append(skeBytes, ftls.TypeServerHelloDone, 0x00, 0x00, 0x00)
+			tailRec, err := createTLSRecord(tail)
+			if err != nil {
+				return
+			}
+
+			_, _ = conn.Write(shRec)
+			_, _ = conn.Write(warningAlert)
+			_, _ = conn.Write(tailRec)
+
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = conn.Read(buf)
+		}()
+
+		res, err := PerformTLSHandshake(tls.VersionTLS12, nil, nil, l.Addr().String())
+		if err != nil {
+			t.Fatalf("PerformTLSHandshake failed: %v", err)
+		}
+		if res.CurveID != ftls.X25519 {
+			t.Errorf("CurveID = %v, want %v", res.CurveID, ftls.X25519)
 		}
 	})
 }
@@ -1031,6 +1310,51 @@ func TestGetHandshakeMessages(t *testing.T) {
 			t.Fatal("expected error for truncated record data, got nil")
 		}
 	})
+
+	t.Run("fragmented handshake message across records is reassembled", func(t *testing.T) {
+		sh := &ftls.ServerHelloMsg{
+			Vers:        ftls.VersionTLS12,
+			Random:      make([]byte, 32),
+			CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		}
+		shBytes, err := sh.Marshal()
+		if err != nil {
+			t.Fatalf("failed to marshal ServerHello: %v", err)
+		}
+
+		ske := &ftls.ServerKeyExchangeMsg{
+			Key: []byte{
+				0x03,       // named curve
+				0x00, 0x1d, // X25519 curve ID
+				0x20, // 32 bytes key length
+				1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+				17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+			},
+		}
+		skeBytes, err := ske.Marshal()
+		if err != nil {
+			t.Fatalf("failed to marshal ServerKeyExchange: %v", err)
+		}
+
+		stream := append(append([]byte{}, shBytes...), skeBytes...)
+		splitAt := len(shBytes) + 5
+		rec1, err := createTLSRecord(stream[:splitAt])
+		if err != nil {
+			t.Fatalf("failed to create first record: %v", err)
+		}
+		rec2, err := createTLSRecord(stream[splitAt:])
+		if err != nil {
+			t.Fatalf("failed to create second record: %v", err)
+		}
+
+		gotSH, gotSKE, err := getHandshakeMessages(append(rec1, rec2...))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotSH == nil || gotSKE == nil {
+			t.Fatalf("expected both ServerHello and ServerKeyExchange, got sh=%v ske=%v", gotSH != nil, gotSKE != nil)
+		}
+	})
 }
 
 func TestIsTimeoutError(t *testing.T) {
@@ -1052,6 +1376,299 @@ func TestIsTimeoutError(t *testing.T) {
 		err := errors.New("generic error")
 		if isTimeoutError(err) {
 			t.Error("expected isTimeoutError to return false for generic error")
+		}
+	})
+}
+
+type scriptedChunk struct {
+	data []byte
+	err  error
+}
+
+// scriptedConn implements net.Conn and fails the test immediately if Read is
+// called after all scripted chunks have been consumed.
+type scriptedConn struct {
+	t      *testing.T
+	chunks []scriptedChunk
+	idx    int
+}
+
+func (c *scriptedConn) Read(p []byte) (int, error) {
+	if c.idx >= len(c.chunks) {
+		c.t.Errorf("unexpected extra Read after %d scripted chunk(s)", len(c.chunks))
+		return 0, io.EOF
+	}
+
+	chunk := c.chunks[c.idx]
+	n := copy(p, chunk.data)
+	if n < len(chunk.data) {
+		c.chunks[c.idx].data = chunk.data[n:]
+		return n, nil
+	}
+
+	c.idx++
+	return n, chunk.err
+}
+
+func (c *scriptedConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c *scriptedConn) Close() error                { return nil }
+func (c *scriptedConn) LocalAddr() net.Addr         { return nil }
+func (c *scriptedConn) RemoteAddr() net.Addr        { return nil }
+func (c *scriptedConn) SetDeadline(time.Time) error { return nil }
+func (c *scriptedConn) SetReadDeadline(time.Time) error {
+	return nil
+}
+func (c *scriptedConn) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+func TestReadExactOrPartial(t *testing.T) {
+	t.Run("single read fills buffer and returns EOF", func(t *testing.T) {
+		conn := &scriptedConn{
+			t:      t,
+			chunks: []scriptedChunk{{data: []byte{1, 2, 3, 4}, err: io.EOF}},
+		}
+		buf := make([]byte, 4)
+		n, err := readExactOrPartial(conn, buf)
+		if err != nil {
+			t.Fatalf("readExactOrPartial() error = %v, want nil", err)
+		}
+		if n != 4 || string(buf) != string([]byte{1, 2, 3, 4}) {
+			t.Fatalf("readExactOrPartial() = (%d, %v), want (4, [1 2 3 4])", n, buf)
+		}
+	})
+
+	t.Run("multi-chunk read fills buffer on final chunk with error", func(t *testing.T) {
+		readErr := errors.New("connection reset after final byte")
+		conn := &scriptedConn{
+			t: t,
+			chunks: []scriptedChunk{
+				{data: []byte{1, 2}},
+				{data: []byte{3, 4}, err: readErr},
+			},
+		}
+		buf := make([]byte, 4)
+		n, err := readExactOrPartial(conn, buf)
+		if err != nil {
+			t.Fatalf("readExactOrPartial() error = %v, want nil", err)
+		}
+		if n != 4 || string(buf) != string([]byte{1, 2, 3, 4}) {
+			t.Fatalf("readExactOrPartial() = (%d, %v), want (4, [1 2 3 4])", n, buf)
+		}
+	})
+
+	t.Run("partial read returns bytes read and error", func(t *testing.T) {
+		conn := &scriptedConn{
+			t:      t,
+			chunks: []scriptedChunk{{data: []byte{1, 2}, err: io.EOF}},
+		}
+		buf := make([]byte, 4)
+		n, err := readExactOrPartial(conn, buf)
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("readExactOrPartial() error = %v, want io.EOF", err)
+		}
+		if n != 2 || string(buf[:n]) != string([]byte{1, 2}) {
+			t.Fatalf("readExactOrPartial() = (%d, %v), want (2, [1 2])", n, buf[:n])
+		}
+	})
+}
+
+func TestReadTLSResponseEarlyStop(t *testing.T) {
+	mustRecord := func(t *testing.T, payload []byte) []byte {
+		t.Helper()
+		rec, err := createTLSRecord(payload)
+		if err != nil {
+			t.Fatalf("createTLSRecord failed: %v", err)
+		}
+		return rec
+	}
+
+	mustMarshalSH := func(t *testing.T, sh *ftls.ServerHelloMsg) []byte {
+		t.Helper()
+		b, err := sh.Marshal()
+		if err != nil {
+			t.Fatalf("ServerHello.Marshal failed: %v", err)
+		}
+		return b
+	}
+
+	t.Run("TLS 1.2 ServerHello and ServerHelloDone", func(t *testing.T) {
+		sh := mustMarshalSH(t, &ftls.ServerHelloMsg{
+			Vers:        ftls.VersionTLS12,
+			Random:      make([]byte, 32),
+			CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		})
+		rec := mustRecord(t, append(sh, ftls.TypeServerHelloDone, 0x00, 0x00, 0x00))
+		conn := &scriptedConn{t: t, chunks: []scriptedChunk{{data: rec}}}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(rec) {
+			t.Fatalf("unexpected response length: got %d, want %d", len(resp), len(rec))
+		}
+	})
+
+	t.Run("TLS 1.3 ServerHello", func(t *testing.T) {
+		sh := mustMarshalSH(t, &ftls.ServerHelloMsg{
+			Vers:             ftls.VersionTLS12,
+			SupportedVersion: ftls.VersionTLS13,
+			Random:           make([]byte, 32),
+			CipherSuite:      ftls.TLS_AES_128_GCM_SHA256,
+			ServerShare: ftls.KeyShare{
+				Group: ftls.X25519,
+				Data:  make([]byte, 32),
+			},
+		})
+		rec := mustRecord(t, sh)
+		conn := &scriptedConn{t: t, chunks: []scriptedChunk{{data: rec}}}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(rec) {
+			t.Fatalf("unexpected response length: got %d, want %d", len(resp), len(rec))
+		}
+	})
+
+	t.Run("fatal alert", func(t *testing.T) {
+		alertRec := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28}
+		conn := &scriptedConn{t: t, chunks: []scriptedChunk{{data: alertRec}}}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(alertRec) {
+			t.Fatalf("got %x, want %x", resp, alertRec)
+		}
+	})
+
+	t.Run("invalid non-TLS record header", func(t *testing.T) {
+		raw := []byte("not a")
+		conn := &scriptedConn{t: t, chunks: []scriptedChunk{{data: raw}}}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(raw) {
+			t.Fatalf("got %x, want %x", resp, raw)
+		}
+	})
+
+	t.Run("fragmented handshake messages across multiple records", func(t *testing.T) {
+		sh := mustMarshalSH(t, &ftls.ServerHelloMsg{
+			Vers:        ftls.VersionTLS12,
+			Random:      make([]byte, 32),
+			CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		})
+		certPayload := make([]byte, 10)
+		certMsg := append([]byte{ftls.TypeCertificate, 0x00, 0x00, byte(len(certPayload))}, certPayload...)
+		ske := &ftls.ServerKeyExchangeMsg{
+			Key: []byte{
+				0x03, 0x00, 0x1d, 0x20,
+				1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+				17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+			},
+		}
+		skeBytes, err := ske.Marshal()
+		if err != nil {
+			t.Fatalf("ServerKeyExchange.Marshal failed: %v", err)
+		}
+
+		stream := append([]byte{}, sh...)
+		stream = append(stream, certMsg...)
+		stream = append(stream, skeBytes...)
+		stream = append(stream, ftls.TypeServerHelloDone, 0x00, 0x00, 0x00)
+		splitAt := len(sh) + 6
+		rec1 := mustRecord(t, stream[:splitAt])
+		rec2 := mustRecord(t, stream[splitAt:])
+		want := append(append([]byte{}, rec1...), rec2...)
+
+		conn := &scriptedConn{
+			t: t,
+			chunks: []scriptedChunk{
+				{data: rec1},
+				{data: rec2},
+			},
+		}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(want) {
+			t.Fatalf("unexpected response length: got %d, want %d", len(resp), len(want))
+		}
+	})
+
+	t.Run("warning alert after ServerHello continues until ServerHelloDone", func(t *testing.T) {
+		sh := mustMarshalSH(t, &ftls.ServerHelloMsg{
+			Vers:        ftls.VersionTLS12,
+			Random:      make([]byte, 32),
+			CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		})
+		shRec := mustRecord(t, sh)
+		warningAlert := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x70}
+		tailRec := mustRecord(t, []byte{ftls.TypeServerHelloDone, 0x00, 0x00, 0x00})
+		want := append(append(append([]byte{}, shRec...), warningAlert...), tailRec...)
+
+		conn := &scriptedConn{
+			t: t,
+			chunks: []scriptedChunk{
+				{data: shRec},
+				{data: warningAlert},
+				{data: tailRec},
+			},
+		}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(want) {
+			t.Fatalf("unexpected response length: got %d, want %d", len(resp), len(want))
+		}
+	})
+
+	t.Run("terminal record payload delivered with EOF is processed cleanly", func(t *testing.T) {
+		alertRec := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28}
+		conn := &scriptedConn{
+			t: t,
+			chunks: []scriptedChunk{
+				{data: alertRec[:tlsRecordHeaderLen]},
+				{data: alertRec[tlsRecordHeaderLen:], err: io.EOF},
+			},
+		}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v", err)
+		}
+		if string(resp) != string(alertRec) {
+			t.Fatalf("got %x, want %x", resp, alertRec)
+		}
+	})
+
+	t.Run("terminal record payload delivered with non-EOF error is still processed", func(t *testing.T) {
+		alertRec := []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28}
+		conn := &scriptedConn{
+			t: t,
+			chunks: []scriptedChunk{
+				{data: alertRec[:tlsRecordHeaderLen]},
+				{data: alertRec[tlsRecordHeaderLen:], err: errors.New("connection reset after full payload")},
+			},
+		}
+
+		resp, err := readTLSResponse(conn)
+		if err != nil {
+			t.Fatalf("readTLSResponse() error = %v, want nil when record payload completed", err)
+		}
+		if string(resp) != string(alertRec) {
+			t.Fatalf("got %x, want %x", resp, alertRec)
 		}
 	})
 }

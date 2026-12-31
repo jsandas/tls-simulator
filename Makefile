@@ -1,4 +1,4 @@
-.PHONY: test test-integration test-unit build clean docker-up docker-down example quality fmt fmt-check go-mod-tidy lint lint-install help
+.PHONY: test test-integration test-unit build clean docker-up docker-down example quality fmt fmt-check go-mod-tidy lint lint-install security security-install help
 
 COMPOSE_FILE = integration_tests/docker-compose.yml
 
@@ -90,8 +90,21 @@ go-mod-tidy:
 fmt:
 	gofmt -s -w .
 
+security:
+	gosec ./...
+	@echo "Security checks passed!"
+
+# Run security checks with gosec (install if not present)
+security-install:
+	@if ! command -v gosec >/dev/null 2>&1; then \
+		echo "Installing gosec..."; \
+		go install github.com/securego/gosec/v2/cmd/gosec@latest; \
+	fi
+	gosec ./...
+	@echo "Security checks passed!"
+
 # Run all code quality checks
-quality: fmt-check go-mod-tidy lint
+quality: fmt-check go-mod-tidy lint security
 	@echo "All code quality checks passed!"
 
 # Run example
@@ -114,11 +127,13 @@ help:
 	@echo "  clean               - Clean build artifacts"
 	@echo ""
 	@echo "Code Quality:"
-	@echo "  quality             - Run all code quality checks"
+	@echo "  quality             - Run all code quality checks (including security)"
 	@echo "  lint                - Run golangci-lint"
 	@echo "  lint-install        - Install golangci-lint and run linting"
 	@echo "  fmt-check           - Check code formatting"
 	@echo "  fmt                 - Format code with gofmt"
+	@echo "  security            - Run security checks with gosec"
+	@echo "  security-install    - Install gosec and run security checks"
 	@echo "  go-mod-tidy         - Check if go.mod is tidy"
 	@echo ""
 	@echo "Other:"
