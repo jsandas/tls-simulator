@@ -655,8 +655,8 @@ func TestBuildClientHello(t *testing.T) {
 			t.Errorf("expected SNI example.com, got %s", ch.ServerName)
 		}
 
-		if len(ch.CipherSuites) != len(ftls.DefaultCipherSuites) {
-			t.Errorf("expected default cipher suites length %d, got %d", len(ftls.DefaultCipherSuites), len(ch.CipherSuites))
+		if len(ch.CipherSuites) != len(ftls.DefaultCipherSuitesForSimulator) {
+			t.Errorf("expected default cipher suites length %d, got %d", len(ftls.DefaultCipherSuitesForSimulator), len(ch.CipherSuites))
 		}
 
 		if len(ch.SupportedCurves) != len(ftls.DefaultCurves) {
