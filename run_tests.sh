@@ -22,11 +22,11 @@ if ! docker info &> /dev/null; then
     exit 1
 fi
 
-echo "Running Nginx 1.30.0 tests..."
+echo "Running Nginx 1.30 tests..."
 if go test -v -tags integration -run "^TestNginx1300" ./integration_tests/...; then
-    echo "✅ Nginx 1.30.0 tests passed"
+    echo "✅ Nginx 1.30 tests passed"
 else
-    echo "❌ Nginx 1.30.0 tests failed"
+    echo "❌ Nginx 1.30 tests failed"
     FAILED=1
 fi
 

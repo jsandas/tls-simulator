@@ -24,7 +24,7 @@ test-integration:
 	@$(MAKE) docker-down
 
 # Service-specific integration test targets
-test-nginx-1-30-0: docker-up
+test-nginx-1-30: docker-up
 	@sleep 5
 	go test -v -tags integration -run "^TestNginx1300" ./integration_tests/...
 	@$(MAKE) docker-down
@@ -118,7 +118,7 @@ help:
 	@echo "  test                - Run all tests (quality checks + integration tests)"
 	@echo "  test-unit           - Run unit tests"
 	@echo "  test-integration    - Run all integration tests (requires docker)"
-	@echo "  test-nginx-1-30-0   - Run Nginx 1.30.0 integration tests"
+	@echo "  test-nginx-1-30   - Run Nginx 1.30 integration tests"
 	@echo "  test-nginx-1-2-9    - Run Nginx 1.2.9 integration tests"
 	@echo "  test-postfix        - Run Postfix STARTTLS integration tests"
 	@echo "  test-mariadb        - Run MariaDB TLS integration tests"

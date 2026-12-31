@@ -277,7 +277,7 @@ go build ./...
 make test-integration
 
 # Run specific target service tests
-make test-nginx-1-30-0
+make test-nginx-1-30
 make test-nginx-1-2-9
 make test-postfix
 make test-mariadb
