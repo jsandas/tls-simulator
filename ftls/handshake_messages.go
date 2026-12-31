@@ -903,7 +903,7 @@ func (m *ServerHelloMsg) OriginalBytes() []byte {
 
 // CertificateMsg represents a TLS 1.0-1.2 / SSL 3.0 Certificate handshake message.
 type CertificateMsg struct {
-	Raw          []byte
+	Original     []byte
 	Certificates [][]byte // Raw DER-encoded certificates, leaf first
 }
 
@@ -932,7 +932,7 @@ func (m *CertificateMsg) Marshal() ([]byte, error) {
 
 // Unmarshal decodes a Certificate handshake message according to RFC 5246 Section 7.4.2.
 func (m *CertificateMsg) Unmarshal(data []byte) bool {
-	*m = CertificateMsg{Raw: data}
+	*m = CertificateMsg{Original: data}
 	s := cryptobyte.String(data)
 
 	var (
@@ -958,6 +958,11 @@ func (m *CertificateMsg) Unmarshal(data []byte) bool {
 	}
 
 	return true
+}
+
+// OriginalBytes returns the raw bytes passed to Unmarshal.
+func (m *CertificateMsg) OriginalBytes() []byte {
+	return m.Original
 }
 
 type ServerKeyExchangeMsg struct {

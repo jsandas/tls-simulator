@@ -19,6 +19,10 @@ import (
 )
 
 // TLSHandshakeResult contains the parsed ServerHello, certificate, and key exchange information.
+//
+// When certificate parsing partially fails, Certificates contains only the
+// certificates that parsed successfully while RawCertificates retains all raw
+// wire DER entries, so slice indices may not align when Error is non-nil.
 type TLSHandshakeResult struct {
 	ServerHello     *ftls.ServerHelloMsg
 	Protocol        int
@@ -35,7 +39,7 @@ type HandshakeOptions struct {
 	CipherSuites    []uint16
 	Curves          []ftls.CurveID
 	ServerName      string        // SNI hostname; defaults to host of serverAddr when dialing (omitted for IP literals)
-	Timeout         time.Duration // Fallback timeout when ctx has no deadline
+	Timeout         time.Duration // Maximum duration for the handshake; caps ctx if earlier than ctx's deadline. Defaults to 5s dial / 2s I/O when ctx has no deadline.
 	SkipStartTLS    bool          // Skip STARTTLS negotiation (dialing helpers only)
 }
 
@@ -359,17 +363,17 @@ func buildClientHelloRecord(opts HandshakeOptions) ([]byte, error) {
 
 	clientMsg, err := buildClientHello(opts.ProtocolVersion, opts.CipherSuites, opts.Curves, opts.ServerName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build ClientHello: %v", err)
+		return nil, fmt.Errorf("failed to build ClientHello: %w", err)
 	}
 
 	clientHello, err := clientMsg.MarshalMsg(false)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal ClientHello: %v", err)
+		return nil, fmt.Errorf("failed to marshal ClientHello: %w", err)
 	}
 
 	tlsRecord, err := createTLSRecord(clientHello)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create TLS record: %v", err)
+		return nil, fmt.Errorf("failed to create TLS record: %w", err)
 	}
 
 	return tlsRecord, nil
@@ -465,7 +469,7 @@ func PerformTLSHandshakeContext(
 
 	host, port, err := net.SplitHostPort(serverAddr)
 	if err != nil {
-		return nil, fmt.Errorf("invalid server address: %v", err)
+		return nil, fmt.Errorf("invalid server address: %w", err)
 	}
 
 	if opts.ServerName == "" && net.ParseIP(host) == nil {
@@ -496,7 +500,7 @@ func PerformTLSHandshakeContext(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("handshake failed: connection failed: %w", ctxErr)
 		}
-		return nil, fmt.Errorf("handshake failed: connection failed: %v", err)
+		return nil, fmt.Errorf("handshake failed: connection failed: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -505,15 +509,20 @@ func PerformTLSHandshakeContext(
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, fmt.Errorf("handshake failed: STARTTLS negotiation failed: %w", ctxErr)
 			}
-			return nil, fmt.Errorf("handshake failed: STARTTLS negotiation failed: %v", err)
+			return nil, fmt.Errorf("handshake failed: STARTTLS negotiation failed: %w", err)
 		}
 	}
 
-	return performTLSHandshakeOnConnWithRecord(ctx, conn, tlsRecord, opts.Timeout)
+	return performTLSHandshakeOnConnWithRecord(ctx, conn, tlsRecord)
 }
 
 // PerformTLSHandshakeOnConn runs a ClientHello/ServerHello exchange over an
 // already-connected net.Conn (e.g., after the caller has dialed and run STARTTLS).
+// Whenever it applies a deadline to conn (either the default I/O deadline when
+// ctx has no deadline, or upon ctx cancellation/expiration), it clears conn's
+// deadline with SetDeadline(time.Time{}) before returning. Because net.Conn
+// exposes no way to read a prior deadline, this also clears any pre-existing
+// caller-set deadline.
 func PerformTLSHandshakeOnConn(
 	ctx context.Context,
 	conn net.Conn,
@@ -531,39 +540,34 @@ func PerformTLSHandshakeOnConn(
 		return nil, err
 	}
 
-	return performTLSHandshakeOnConnWithRecord(ctx, conn, tlsRecord, opts.Timeout)
-}
-
-func resolveHandshakeDeadline(ctx context.Context, timeout time.Duration) time.Time {
-	if ctxDeadline, ok := ctx.Deadline(); ok {
-		if timeout > 0 {
-			optDeadline := time.Now().Add(timeout)
-			if optDeadline.Before(ctxDeadline) {
-				return optDeadline
-			}
-		}
-		return ctxDeadline
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
 	}
 
-	if timeout > 0 {
-		return time.Now().Add(timeout)
-	}
-
-	return time.Now().Add(defaultIOTimeout)
+	return performTLSHandshakeOnConnWithRecord(ctx, conn, tlsRecord)
 }
 
 func performTLSHandshakeOnConnWithRecord(
 	ctx context.Context,
 	conn net.Conn,
 	tlsRecord []byte,
-	timeout time.Duration,
 ) (*TLSHandshakeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("handshake failed: %w", err)
 	}
 
-	if err := conn.SetDeadline(resolveHandshakeDeadline(ctx, timeout)); err != nil {
-		return nil, fmt.Errorf("handshake failed: failed to set deadline: %v", err)
+	// Only apply a socket deadline when ctx has no deadline of its own.
+	// When ctx has a deadline, relying solely on context.AfterFunc prevents
+	// a socket timeout from racing ahead of ctx.Done() and turning a
+	// context.DeadlineExceeded into a plain i/o timeout.
+	setConnDeadline := false
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		if err := conn.SetDeadline(time.Now().Add(defaultIOTimeout)); err != nil {
+			return nil, fmt.Errorf("handshake failed: failed to set deadline: %w", err)
+		}
+		setConnDeadline = true
 	}
 
 	cancelDone := make(chan struct{})
@@ -572,8 +576,12 @@ func performTLSHandshakeOnConnWithRecord(
 		_ = conn.SetDeadline(time.Now())
 	})
 	defer func() {
-		if !stop() {
+		afterFuncRan := !stop()
+		if afterFuncRan {
 			<-cancelDone
+		}
+		if setConnDeadline || afterFuncRan {
+			_ = conn.SetDeadline(time.Time{})
 		}
 	}()
 
@@ -581,7 +589,7 @@ func performTLSHandshakeOnConnWithRecord(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("handshake failed: failed to write ClientHello: %w", ctxErr)
 		}
-		return nil, fmt.Errorf("handshake failed: failed to write ClientHello: %v", err)
+		return nil, fmt.Errorf("handshake failed: failed to write ClientHello: %w", err)
 	}
 
 	resp, err := readTLSResponseContext(ctx, conn)
@@ -591,7 +599,7 @@ func performTLSHandshakeOnConnWithRecord(
 
 	flight, err := getHandshakeMessages(resp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get handshake messages: %v", err)
+		return nil, fmt.Errorf("failed to get handshake messages: %w", err)
 	}
 
 	return parseServerResponse(flight)
@@ -844,10 +852,10 @@ func handleTLSReadError(ctx context.Context, resp []byte, err error) ([]byte, er
 		return resp, nil
 	}
 	if isTimeoutError(err) {
-		return nil, fmt.Errorf("read timeout: %v", err)
+		return nil, fmt.Errorf("read timeout: %w", err)
 	}
 
-	return nil, fmt.Errorf("read error: %v", err)
+	return nil, fmt.Errorf("read error: %w", err)
 }
 
 func isValidTLSRecordHeader(header []byte) bool {

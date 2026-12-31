@@ -839,8 +839,11 @@ func TestCertificateMsg(t *testing.T) {
 		if !got.Unmarshal(encoded) {
 			t.Fatal("Unmarshal() returned false")
 		}
-		if !bytes.Equal(got.Raw, encoded) {
-			t.Fatalf("Raw mismatch: got %x, want %x", got.Raw, encoded)
+		if !bytes.Equal(got.Original, encoded) {
+			t.Fatalf("Original mismatch: got %x, want %x", got.Original, encoded)
+		}
+		if !bytes.Equal(got.OriginalBytes(), encoded) {
+			t.Fatalf("OriginalBytes mismatch: got %x, want %x", got.OriginalBytes(), encoded)
 		}
 		if len(got.Certificates) != 1 || !bytes.Equal(got.Certificates[0], want[0]) {
 			t.Fatalf("Certificates = %x, want %x", got.Certificates, want)

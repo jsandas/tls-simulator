@@ -2211,6 +2211,222 @@ func TestPerformTLSHandshakeOnConn(t *testing.T) {
 			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
 		}
 	})
+
+	t.Run("opts.Timeout without ctx deadline expires with context.DeadlineExceeded", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+		defer l.Close()
+
+		releaseServer := make(chan struct{})
+		serverDone := make(chan struct{})
+		go func() {
+			defer close(serverDone)
+			conn, acceptErr := l.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer conn.Close()
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+			<-releaseServer
+		}()
+
+		dialConn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			close(releaseServer)
+			t.Fatalf("failed to dial mock server: %v", err)
+		}
+		defer dialConn.Close()
+		defer func() {
+			close(releaseServer)
+			<-serverDone
+		}()
+
+		_, err = PerformTLSHandshakeOnConn(context.Background(), dialConn, HandshakeOptions{
+			ProtocolVersion: tls.VersionTLS12,
+			Timeout:         50 * time.Millisecond,
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("mid-flight deadline expiry after ServerHello returns context.DeadlineExceeded", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+		defer l.Close()
+
+		releaseServer := make(chan struct{})
+		serverDone := make(chan struct{})
+		go func() {
+			defer close(serverDone)
+			conn, acceptErr := l.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer conn.Close()
+			buf := make([]byte, 4096)
+			_, _ = conn.Read(buf)
+
+			sh := &ftls.ServerHelloMsg{
+				Vers:        ftls.VersionTLS12,
+				Random:      make([]byte, 32),
+				CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			}
+			shBytes, mErr := sh.Marshal()
+			if mErr != nil {
+				return
+			}
+			rec, rErr := createTLSRecord(shBytes)
+			if rErr != nil {
+				return
+			}
+			_, _ = conn.Write(rec)
+			<-releaseServer
+		}()
+
+		dialConn, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			close(releaseServer)
+			t.Fatalf("failed to dial mock server: %v", err)
+		}
+		defer dialConn.Close()
+		defer func() {
+			close(releaseServer)
+			<-serverDone
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		res, err := PerformTLSHandshakeOnConn(ctx, dialConn, HandshakeOptions{
+			ProtocolVersion: tls.VersionTLS12,
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("PerformTLSHandshakeOnConn() res=%v err=%v, want context.DeadlineExceeded", res, err)
+		}
+		if res != nil {
+			t.Fatalf("expected nil result on deadline expiry, got %+v", res)
+		}
+	})
+
+	t.Run("clears connection deadline on return", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+		defer l.Close()
+
+		serverDone := make(chan struct{})
+		releaseServer := make(chan struct{})
+		go func() {
+			defer close(serverDone)
+			// Connection 1: complete flight
+			conn1, acceptErr := l.Accept()
+			if acceptErr != nil {
+				return
+			}
+			buf := make([]byte, 4096)
+			_, _ = conn1.Read(buf)
+			sh := &ftls.ServerHelloMsg{
+				Vers:        ftls.VersionTLS12,
+				Random:      make([]byte, 32),
+				CipherSuite: ftls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			}
+			shBytes, _ := sh.Marshal()
+			rec, _ := createTLSRecord(append(shBytes, ftls.TypeServerHelloDone, 0x00, 0x00, 0x00))
+			_, _ = conn1.Write(rec)
+			_ = conn1.Close()
+
+			// Connection 2: stall so timeout triggers AfterFunc
+			conn2, acceptErr := l.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_, _ = conn2.Read(buf)
+			<-releaseServer
+			_ = conn2.Close()
+		}()
+		defer func() {
+			close(releaseServer)
+			<-serverDone
+		}()
+
+		// Case 1: no ctx deadline (defaultIOTimeout sets conn deadline)
+		raw1, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatalf("failed to dial mock server (1): %v", err)
+		}
+		defer raw1.Close()
+		tracked1 := &deadlineTrackingConn{Conn: raw1}
+
+		if _, err = PerformTLSHandshakeOnConn(context.Background(), tracked1, HandshakeOptions{
+			ProtocolVersion: tls.VersionTLS12,
+		}); err != nil {
+			t.Fatalf("unexpected error on normal completion: %v", err)
+		}
+		if tracked1.lastDeadline.IsZero() != true {
+			t.Fatalf("expected connection deadline to be cleared after completion, got %v", tracked1.lastDeadline)
+		}
+		if !tracked1.sawNonZeroDeadline {
+			t.Fatal("expected default connection deadline to have been set when ctx had no deadline")
+		}
+
+		// Case 2: ctx timeout fires AfterFunc
+		raw2, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatalf("failed to dial mock server (2): %v", err)
+		}
+		defer raw2.Close()
+		tracked2 := &deadlineTrackingConn{Conn: raw2}
+
+		_, err = PerformTLSHandshakeOnConn(context.Background(), tracked2, HandshakeOptions{
+			ProtocolVersion: tls.VersionTLS12,
+			Timeout:         50 * time.Millisecond,
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+		if !tracked2.lastDeadline.IsZero() {
+			t.Fatalf("expected connection deadline to be cleared after timeout, got %v", tracked2.lastDeadline)
+		}
+	})
+
+	t.Run("wraps underlying net.Error for errors.As inspection", func(t *testing.T) {
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("failed to listen: %v", err)
+		}
+		addr := l.Addr().String()
+		_ = l.Close()
+
+		_, err = PerformTLSHandshakeContext(context.Background(), addr, HandshakeOptions{
+			ProtocolVersion: tls.VersionTLS12,
+			SkipStartTLS:    true,
+		})
+		var netErr net.Error
+		if !errors.As(err, &netErr) {
+			t.Fatalf("expected error chain to contain net.Error, got %v", err)
+		}
+	})
+}
+
+type deadlineTrackingConn struct {
+	net.Conn
+	lastDeadline       time.Time
+	sawNonZeroDeadline bool
+}
+
+func (c *deadlineTrackingConn) SetDeadline(t time.Time) error {
+	c.lastDeadline = t
+	if !t.IsZero() {
+		c.sawNonZeroDeadline = true
+	}
+	return c.Conn.SetDeadline(t)
 }
 
 func TestPerformTLSHandshakeContext(t *testing.T) {
