@@ -56,7 +56,7 @@ func (c CipherSuiteInfo) SupportsProtocol(version uint16) bool {
 
 // CipherFilter specifies criteria for selecting cipher suites.
 type CipherFilter struct {
-	// Protocol limits results to suites negotiable for this TLS/SSL version when non-zero.
+	// Protocol limits negotiable suites to those supported by this TLS/SSL version when non-zero.
 	Protocol uint16
 	// Auth limits results to suites matching one of these families when non-empty.
 	Auth []CipherAuth
@@ -68,7 +68,9 @@ type CipherFilter struct {
 	ExcludeExport bool
 	// ExcludeNull removes NULL-encryption and integrity-only suites when true.
 	ExcludeNull bool
-	// IncludeNonNegotiable keeps non-negotiable entries (SCSV, NULL_NULL) when true.
+	// IncludeNonNegotiable keeps non-negotiable entries (SCSV, NULL_NULL) when true,
+	// bypassing the Protocol version check for those entries while still applying
+	// other filter criteria.
 	IncludeNonNegotiable bool
 }
 
@@ -107,6 +109,15 @@ func classifyCipher(id uint16, name string) CipherSuiteInfo {
 	auth := classifyAuth(baseKX)
 	nullCipher := strings.HasPrefix(cipherMac, "NULL_")
 	aead := isAEAD(cipherMac)
+	if auth == "" {
+		return CipherSuiteInfo{
+			ID:         id,
+			Name:       name,
+			Export:     export,
+			NullCipher: nullCipher,
+			AEAD:       aead,
+		}
+	}
 
 	maxVersion := uint16(VersionTLS12)
 	if export {
@@ -116,7 +127,7 @@ func classifyCipher(id uint16, name string) CipherSuiteInfo {
 	return CipherSuiteInfo{
 		ID:         id,
 		Name:       name,
-		MinVersion: minVersionForSuite(cipherMac, auth, aead),
+		MinVersion: minVersionForSuite(baseKX, cipherMac, aead),
 		MaxVersion: maxVersion,
 		Auth:       auth,
 		Negotiable: true,
@@ -246,7 +257,26 @@ func isAEAD(cipherMac string) bool {
 		strings.Contains(cipherMac, "CHACHA20_POLY1305")
 }
 
-func minVersionForSuite(cipherMac string, auth CipherAuth, aead bool) uint16 {
+func isSSL30Suite(baseKX, cipherMac string) bool {
+	switch baseKX {
+	case "RSA", "DH_DSS", "DH_RSA", "DHE_DSS", "DHE_RSA", "DH_anon":
+	default:
+		return false
+	}
+
+	switch cipherMac {
+	case "NULL_MD5", "NULL_SHA",
+		"RC4_40_MD5", "RC4_56_MD5", "RC4_56_SHA", "RC4_128_MD5", "RC4_128_SHA",
+		"RC2_CBC_40_MD5", "RC2_CBC_56_MD5",
+		"IDEA_CBC_SHA",
+		"DES40_CBC_SHA", "DES_CBC_SHA", "3DES_EDE_CBC_SHA":
+		return true
+	default:
+		return false
+	}
+}
+
+func minVersionForSuite(baseKX, cipherMac string, aead bool) uint16 {
 	if aead ||
 		strings.HasSuffix(cipherMac, "_SHA256") ||
 		strings.HasSuffix(cipherMac, "_SHA384") ||
@@ -254,11 +284,11 @@ func minVersionForSuite(cipherMac string, auth CipherAuth, aead bool) uint16 {
 		return VersionTLS12
 	}
 
-	if auth == CipherAuthKRB5 {
-		return VersionTLS10
+	if isSSL30Suite(baseKX, cipherMac) {
+		return VersionSSL30
 	}
 
-	return VersionSSL30
+	return VersionTLS10
 }
 
 // CipherInfo returns static RFC-derived metadata for a cipher suite ID.
@@ -283,14 +313,21 @@ func FilterCiphers(filter CipherFilter) []uint16 {
 	return FilterCipherList(orderedCipherIDs, filter)
 }
 
-// FilterCipherList filters ciphers according to filter while preserving input
-// order. Unknown cipher suite IDs are excluded.
+// FilterCipherList filters ciphers according to filter while preserving
+// first-occurrence input order. Duplicate and unknown cipher suite IDs are
+// excluded.
 func FilterCipherList(ciphers []uint16, filter CipherFilter) []uint16 {
 	includeSet := authSet(filter.Auth)
 	excludeSet := authSet(filter.ExcludeAuth)
+	seen := make(map[uint16]struct{}, len(ciphers))
 
 	var out []uint16
 	for _, id := range ciphers {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+
 		info, ok := cipherMetadata[id]
 		if !ok {
 			continue
@@ -305,10 +342,17 @@ func FilterCipherList(ciphers []uint16, filter CipherFilter) []uint16 {
 }
 
 // GroupCiphersByAuth groups known cipher suites by their authentication family,
-// preserving input order within each group. Unknown cipher suite IDs are ignored.
+// preserving first-occurrence input order within each group. Duplicate and
+// unknown cipher suite IDs are ignored.
 func GroupCiphersByAuth(ciphers []uint16) map[CipherAuth][]uint16 {
 	grouped := make(map[CipherAuth][]uint16)
+	seen := make(map[uint16]struct{}, len(ciphers))
 	for _, id := range ciphers {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+
 		info, ok := cipherMetadata[id]
 		if !ok {
 			continue
@@ -339,11 +383,11 @@ func matchesFilter(
 	includeSet map[CipherAuth]struct{},
 	excludeSet map[CipherAuth]struct{},
 ) bool {
-	if !filter.IncludeNonNegotiable && !info.Negotiable {
-		return false
-	}
-
-	if filter.Protocol != 0 && !info.SupportsProtocol(filter.Protocol) {
+	if !info.Negotiable {
+		if !filter.IncludeNonNegotiable {
+			return false
+		}
+	} else if filter.Protocol != 0 && !info.SupportsProtocol(filter.Protocol) {
 		return false
 	}
 

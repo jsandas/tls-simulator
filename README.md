@@ -245,8 +245,8 @@ SSLv2 predates the SSL 3.0 / TLS record and handshake design, so probing it thro
   - `ftls.CipherInfo(id uint16) (CipherSuiteInfo, bool)` — look up metadata for a suite ID.
   - `ftls.CiphersForProtocol(version uint16) []uint16` — negotiable suites valid for a TLS/SSL version in deterministic ascending ID order.
   - `ftls.FilterCiphers(filter CipherFilter) []uint16` — all known suites matching `filter` in deterministic ascending ID order.
-  - `ftls.FilterCipherList(ciphers []uint16, filter CipherFilter) []uint16` — filter a caller-provided slice while preserving input order (unknown IDs are excluded).
-  - `ftls.GroupCiphersByAuth(ciphers []uint16) map[CipherAuth][]uint16` — group known suites by authentication family while preserving input order within each group.
+  - `ftls.FilterCipherList(ciphers []uint16, filter CipherFilter) []uint16` — filter a caller-provided slice while preserving first-occurrence input order (duplicate and unknown IDs are excluded).
+  - `ftls.GroupCiphersByAuth(ciphers []uint16) map[CipherAuth][]uint16` — group known suites by authentication family while preserving first-occurrence input order within each group (duplicate and unknown IDs are ignored).
 
 `simulator.PerformTLSHandshake` remains intentionally unfiltered so callers can still probe arbitrary or non-standard cipher combinations.
 

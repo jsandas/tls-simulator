@@ -119,8 +119,48 @@ func TestCipherClassifications(t *testing.T) {
 			id: TLS_RSA_WITH_AES_128_CBC_SHA,
 			want: CipherSuiteInfo{
 				ID: TLS_RSA_WITH_AES_128_CBC_SHA, Name: "TLS_RSA_WITH_AES_128_CBC_SHA",
-				MinVersion: VersionSSL30, MaxVersion: VersionTLS12,
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
 				Auth: CipherAuthRSA, Negotiable: true,
+			},
+		},
+		{
+			id: TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+			want: CipherSuiteInfo{
+				ID: TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, Name: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
+				Auth: CipherAuthRSA, Negotiable: true,
+			},
+		},
+		{
+			id: TLS_RSA_WITH_CAMELLIA_128_CBC_SHA,
+			want: CipherSuiteInfo{
+				ID: TLS_RSA_WITH_CAMELLIA_128_CBC_SHA, Name: "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA",
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
+				Auth: CipherAuthRSA, Negotiable: true,
+			},
+		},
+		{
+			id: TLS_RSA_WITH_SEED_CBC_SHA,
+			want: CipherSuiteInfo{
+				ID: TLS_RSA_WITH_SEED_CBC_SHA, Name: "TLS_RSA_WITH_SEED_CBC_SHA",
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
+				Auth: CipherAuthRSA, Negotiable: true,
+			},
+		},
+		{
+			id: TLS_PSK_WITH_RC4_128_SHA,
+			want: CipherSuiteInfo{
+				ID: TLS_PSK_WITH_RC4_128_SHA, Name: "TLS_PSK_WITH_RC4_128_SHA",
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
+				Auth: CipherAuthPSK, Negotiable: true,
+			},
+		},
+		{
+			id: TLS_DHE_DSS_WITH_RC4_128_SHA,
+			want: CipherSuiteInfo{
+				ID: TLS_DHE_DSS_WITH_RC4_128_SHA, Name: "TLS_DHE_DSS_WITH_RC4_128_SHA",
+				MinVersion: VersionSSL30, MaxVersion: VersionTLS12,
+				Auth: CipherAuthDSS, Negotiable: true,
 			},
 		},
 		{
@@ -223,7 +263,7 @@ func TestCipherClassifications(t *testing.T) {
 			id: TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA,
 			want: CipherSuiteInfo{
 				ID: TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA, Name: "TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA",
-				MinVersion: VersionSSL30, MaxVersion: VersionTLS12,
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
 				Auth: CipherAuthSRP, Negotiable: true,
 			},
 		},
@@ -239,7 +279,7 @@ func TestCipherClassifications(t *testing.T) {
 			id: TLS_ECDH_anon_WITH_NULL_SHA,
 			want: CipherSuiteInfo{
 				ID: TLS_ECDH_anon_WITH_NULL_SHA, Name: "TLS_ECDH_anon_WITH_NULL_SHA",
-				MinVersion: VersionSSL30, MaxVersion: VersionTLS12,
+				MinVersion: VersionTLS10, MaxVersion: VersionTLS12,
 				Auth: CipherAuthAnon, Negotiable: true, NullCipher: true,
 			},
 		},
@@ -368,6 +408,26 @@ func TestCiphersForProtocol(t *testing.T) {
 		}
 	}
 
+	ssl30 := CiphersForProtocol(VersionSSL30)
+	// 27 RFC 6101 SSL 3.0 suites + 6 EXPORT1024 suites + TLS_DHE_DSS_WITH_RC4_128_SHA.
+	if len(ssl30) != 34 {
+		t.Errorf("len(CiphersForProtocol(VersionSSL30)) = %d, want 34", len(ssl30))
+	}
+	notSSL30 := []uint16{
+		TLS_RSA_WITH_AES_128_CBC_SHA,
+		TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+		TLS_RSA_WITH_CAMELLIA_128_CBC_SHA,
+		TLS_RSA_WITH_SEED_CBC_SHA,
+		TLS_PSK_WITH_RC4_128_SHA,
+		TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA,
+		TLS_KRB5_WITH_DES_CBC_SHA,
+	}
+	for _, id := range notSSL30 {
+		if slices.Contains(ssl30, id) {
+			t.Errorf("CiphersForProtocol(VersionSSL30) unexpectedly included TLS 1.0+ suite 0x%04x (%s)", id, CipherToName[id])
+		}
+	}
+
 	tls13 := CiphersForProtocol(VersionTLS13)
 	// 21 TLS 1.3-only suites + 4 ECCPWD suites usable in TLS 1.2 & TLS 1.3.
 	if len(tls13) != 25 {
@@ -375,10 +435,49 @@ func TestCiphersForProtocol(t *testing.T) {
 	}
 }
 
+func TestClassifyUnknownCipherIsNonNegotiable(t *testing.T) {
+	unknownKX := classifyCipher(0xfffe, "TLS_UNKNOWN_KX_WITH_AES_128_GCM_SHA256")
+	if unknownKX.Negotiable || unknownKX.Auth != "" || unknownKX.MinVersion != 0 || unknownKX.MaxVersion != 0 {
+		t.Fatalf("unknown KX suite should be non-negotiable with empty auth and zero bounds, got %+v", unknownKX)
+	}
+
+	noWith := classifyCipher(0xfffd, "TLS_UNRECOGNIZED_NO_WITH")
+	if noWith.Negotiable || noWith.Auth != "" || noWith.MinVersion != 0 || noWith.MaxVersion != 0 {
+		t.Fatalf("suite without _WITH_ should be non-negotiable with empty auth and zero bounds, got %+v", noWith)
+	}
+}
+
 func TestFilterCiphersAndFilterCipherList(t *testing.T) {
 	allWithNonNeg := FilterCiphers(CipherFilter{IncludeNonNegotiable: true})
 	if len(allWithNonNeg) != len(CipherToName) {
 		t.Fatalf("len(allWithNonNeg) = %d, want %d", len(allWithNonNeg), len(CipherToName))
+	}
+
+	tls12WithNonNeg := FilterCiphers(CipherFilter{
+		Protocol:             VersionTLS12,
+		IncludeNonNegotiable: true,
+	})
+	for _, id := range []uint16{TLS_NULL_WITH_NULL_NULL, TLS_EMPTY_RENEGOTIATION_INFO_SCSV, TLS_FALLBACK_SCSV} {
+		if !slices.Contains(tls12WithNonNeg, id) {
+			t.Errorf("tls12WithNonNeg missing non-negotiable entry 0x%04x (%s)", id, CipherToName[id])
+		}
+	}
+	if slices.Contains(tls12WithNonNeg, TLS_AES_128_GCM_SHA256) {
+		t.Errorf("tls12WithNonNeg unexpectedly included TLS 1.3-only suite TLS_AES_128_GCM_SHA256")
+	}
+
+	tls12WithNonNegNoNull := FilterCiphers(CipherFilter{
+		Protocol:             VersionTLS12,
+		IncludeNonNegotiable: true,
+		ExcludeNull:          true,
+	})
+	if slices.Contains(tls12WithNonNegNoNull, TLS_NULL_WITH_NULL_NULL) {
+		t.Errorf("tls12WithNonNegNoNull unexpectedly included TLS_NULL_WITH_NULL_NULL")
+	}
+	for _, id := range []uint16{TLS_EMPTY_RENEGOTIATION_INFO_SCSV, TLS_FALLBACK_SCSV} {
+		if !slices.Contains(tls12WithNonNegNoNull, id) {
+			t.Errorf("tls12WithNonNegNoNull missing SCSV entry 0x%04x (%s)", id, CipherToName[id])
+		}
 	}
 
 	tls13AEAD := FilterCiphers(CipherFilter{
@@ -400,6 +499,8 @@ func TestFilterCiphersAndFilterCipherList(t *testing.T) {
 		TLS_RSA_WITH_NULL_SHA,
 		TLS_PSK_WITH_AES_128_GCM_SHA256,
 		TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+		TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,   // duplicate
+		TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, // duplicate
 	}
 
 	got := FilterCipherList(input, CipherFilter{
@@ -422,10 +523,12 @@ func TestGroupCiphersByAuth(t *testing.T) {
 		TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 		TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
 		TLS_RSA_WITH_AES_128_GCM_SHA256,
+		TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, // duplicate
 		TLS_PSK_WITH_AES_128_GCM_SHA256,
 		TLS_RSA_PSK_WITH_AES_128_GCM_SHA256,
 		TLS_AES_128_GCM_SHA256,
-		0xffff, // unknown, should be ignored
+		TLS_AES_128_GCM_SHA256, // duplicate
+		0xffff,                 // unknown, should be ignored
 	}
 
 	grouped := GroupCiphersByAuth(input)

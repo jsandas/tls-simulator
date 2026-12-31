@@ -623,6 +623,9 @@ func readExactOrPartial(conn net.Conn, buf []byte) (int, error) {
 		if n > 0 {
 			total += n
 		}
+		if total == len(buf) {
+			return total, nil
+		}
 		if err != nil {
 			return total, err
 		}
