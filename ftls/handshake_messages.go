@@ -901,6 +901,70 @@ func (m *ServerHelloMsg) OriginalBytes() []byte {
 	return m.Original
 }
 
+// CertificateMsg represents a TLS 1.0-1.2 / SSL 3.0 Certificate handshake message.
+type CertificateMsg struct {
+	Original     []byte
+	Certificates [][]byte // Raw DER-encoded certificates, leaf first
+}
+
+// Marshal encodes the Certificate handshake message according to RFC 5246 Section 7.4.2.
+func (m *CertificateMsg) Marshal() ([]byte, error) {
+	for i, cert := range m.Certificates {
+		if len(cert) == 0 {
+			return nil, fmt.Errorf("certificate %d cannot be empty", i)
+		}
+	}
+
+	var b cryptobyte.Builder
+	b.AddUint8(TypeCertificate)
+	b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
+		b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
+			for _, cert := range m.Certificates {
+				b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
+					b.AddBytes(cert)
+				})
+			}
+		})
+	})
+
+	return b.Bytes()
+}
+
+// Unmarshal decodes a Certificate handshake message according to RFC 5246 Section 7.4.2.
+func (m *CertificateMsg) Unmarshal(data []byte) bool {
+	*m = CertificateMsg{Original: data}
+	s := cryptobyte.String(data)
+
+	var (
+		msgType  uint8
+		body     cryptobyte.String
+		certList cryptobyte.String
+	)
+	if !s.ReadUint8(&msgType) ||
+		msgType != TypeCertificate ||
+		!s.ReadUint24LengthPrefixed(&body) ||
+		!s.Empty() ||
+		!body.ReadUint24LengthPrefixed(&certList) ||
+		!body.Empty() {
+		return false
+	}
+
+	for !certList.Empty() {
+		var cert []byte
+		if !readUint24LengthPrefixed(&certList, &cert) || len(cert) == 0 {
+			return false
+		}
+		m.Certificates = append(m.Certificates, cert)
+	}
+
+	return true
+}
+
+// OriginalBytes returns the raw bytes passed to Unmarshal.
+func (m *CertificateMsg) OriginalBytes() []byte {
+	return m.Original
+}
+
 type ServerKeyExchangeMsg struct {
 	Key     []byte
 	KeySize int

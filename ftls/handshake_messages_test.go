@@ -814,3 +814,161 @@ func TestServerKeyExchangeMarshalAndUnmarshal(t *testing.T) {
 		}
 	})
 }
+
+func TestCertificateMsg(t *testing.T) {
+	t.Run("round-trip single certificate", func(t *testing.T) {
+		want := [][]byte{{0x30, 0x82, 0x01, 0x02, 0x03}}
+		msg := &CertificateMsg{Certificates: want}
+
+		encoded, err := msg.Marshal()
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+
+		expectedWire := []byte{
+			TypeCertificate, 0x00, 0x00, 0x0b, // type + body len (11)
+			0x00, 0x00, 0x08, // certificate_list len (8)
+			0x00, 0x00, 0x05, // cert 0 len (5)
+			0x30, 0x82, 0x01, 0x02, 0x03, // cert 0 bytes
+		}
+		if !bytes.Equal(encoded, expectedWire) {
+			t.Fatalf("Marshal() = %x, want %x", encoded, expectedWire)
+		}
+
+		var got CertificateMsg
+		if !got.Unmarshal(encoded) {
+			t.Fatal("Unmarshal() returned false")
+		}
+		if !bytes.Equal(got.Original, encoded) {
+			t.Fatalf("Original mismatch: got %x, want %x", got.Original, encoded)
+		}
+		if !bytes.Equal(got.OriginalBytes(), encoded) {
+			t.Fatalf("OriginalBytes mismatch: got %x, want %x", got.OriginalBytes(), encoded)
+		}
+		if len(got.Certificates) != 1 || !bytes.Equal(got.Certificates[0], want[0]) {
+			t.Fatalf("Certificates = %x, want %x", got.Certificates, want)
+		}
+	})
+
+	t.Run("round-trip multi-certificate chain", func(t *testing.T) {
+		chain := [][]byte{
+			bytes.Repeat([]byte{0xaa}, 12),
+			bytes.Repeat([]byte{0xbb}, 20),
+			bytes.Repeat([]byte{0xcc}, 300), // > 255 bytes to exercise uint24 encoding
+		}
+		msg := &CertificateMsg{Certificates: chain}
+
+		encoded, err := msg.Marshal()
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+
+		var got CertificateMsg
+		if !got.Unmarshal(encoded) {
+			t.Fatal("Unmarshal() returned false")
+		}
+		if len(got.Certificates) != len(chain) {
+			t.Fatalf("len(Certificates) = %d, want %d", len(got.Certificates), len(chain))
+		}
+		for i := range chain {
+			if !bytes.Equal(got.Certificates[i], chain[i]) {
+				t.Fatalf("cert %d mismatch", i)
+			}
+		}
+	})
+
+	t.Run("round-trip empty certificate list", func(t *testing.T) {
+		msg := &CertificateMsg{}
+		encoded, err := msg.Marshal()
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+
+		wantWire := []byte{TypeCertificate, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00}
+		if !bytes.Equal(encoded, wantWire) {
+			t.Fatalf("Marshal() = %x, want %x", encoded, wantWire)
+		}
+
+		var got CertificateMsg
+		if !got.Unmarshal(encoded) {
+			t.Fatal("Unmarshal() returned false")
+		}
+		if len(got.Certificates) != 0 {
+			t.Fatalf("len(Certificates) = %d, want 0", len(got.Certificates))
+		}
+	})
+
+	t.Run("marshal rejects zero-length certificate entry", func(t *testing.T) {
+		msg := &CertificateMsg{Certificates: [][]byte{{0x01, 0x02}, {}}}
+		if _, err := msg.Marshal(); err == nil {
+			t.Fatal("Marshal() expected error for empty certificate entry")
+		}
+	})
+
+	t.Run("unmarshal invalid inputs", func(t *testing.T) {
+		tests := []struct {
+			name string
+			data []byte
+		}{
+			{
+				name: "empty slice",
+				data: nil,
+			},
+			{
+				name: "wrong message type",
+				data: []byte{TypeServerHello, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00},
+			},
+			{
+				name: "truncated header",
+				data: []byte{TypeCertificate, 0x00, 0x00},
+			},
+			{
+				name: "truncated body",
+				data: []byte{TypeCertificate, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00},
+			},
+			{
+				name: "truncated certificate_list",
+				data: []byte{TypeCertificate, 0x00, 0x00, 0x05, 0x00, 0x00, 0x04, 0x01, 0x02},
+			},
+			{
+				name: "truncated cert entry",
+				data: []byte{TypeCertificate, 0x00, 0x00, 0x07, 0x00, 0x00, 0x04, 0x00, 0x00, 0x05, 0xaa},
+			},
+			{
+				name: "zero-length cert entry",
+				data: []byte{TypeCertificate, 0x00, 0x00, 0x06, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00},
+			},
+			{
+				name: "trailing bytes after handshake message",
+				data: []byte{TypeCertificate, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0xff},
+			},
+			{
+				name: "trailing bytes inside handshake body",
+				data: []byte{TypeCertificate, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xff},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				msg := CertificateMsg{Certificates: [][]byte{{0xde, 0xad}}}
+				if msg.Unmarshal(tt.data) {
+					t.Fatalf("Unmarshal(%x) = true, want false", tt.data)
+				}
+				if len(msg.Certificates) != 0 {
+					t.Fatalf("Unmarshal(%x) retained stale certificates: %x", tt.data, msg.Certificates)
+				}
+			})
+		}
+	})
+
+	t.Run("reuse resets previous certificates", func(t *testing.T) {
+		msg := CertificateMsg{Certificates: [][]byte{{0x01, 0x02}}}
+		empty := []byte{TypeCertificate, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00}
+		if !msg.Unmarshal(empty) {
+			t.Fatal("Unmarshal() returned false")
+		}
+		if len(msg.Certificates) != 0 {
+			t.Fatalf("expected 0 certificates after reuse, got %d", len(msg.Certificates))
+		}
+	})
+}
